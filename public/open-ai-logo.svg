@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="48%" r="65%">
+      <stop offset="0%" stop-color="#0a0d1f"/>
+      <stop offset="55%" stop-color="#05060f"/>
+      <stop offset="100%" stop-color="#000000"/>
+    </radialGradient>
+    <radialGradient id="core" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="35%" stop-color="#b8f4ff"/>
+      <stop offset="70%" stop-color="#5ad8ff"/>
+      <stop offset="100%" stop-color="#5ad8ff" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="glowS" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="3" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="glowL" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="7" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="blur6" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="6"/>
+    </filter>
+  </defs>
+
+  <rect width="512" height="512" fill="url(#bg)"/>
+
+  <g opacity="0.22" stroke="#7dd3fc" stroke-width="1" fill="none">
+    <circle cx="256" cy="256" r="214"/>
+    <circle cx="256" cy="256" r="176"/>
+    <line x1="256" y1="18" x2="256" y2="494"/>
+    <line x1="18" y1="256" x2="494" y2="256"/>
+    <line x1="72" y1="72" x2="440" y2="440" opacity="0.5"/>
+    <line x1="440" y1="72" x2="72" y2="440" opacity="0.5"/>
+  </g>
+
+  <g fill="none" filter="url(#glowS)">
+    <ellipse cx="256" cy="256" rx="168" ry="96" stroke="#38e0ff" stroke-width="3.5" opacity="0.95"/>
+    <ellipse cx="256" cy="256" rx="168" ry="96" stroke="#a78bfa" stroke-width="3" opacity="0.9" transform="rotate(60 256 256)"/>
+    <ellipse cx="256" cy="256" rx="168" ry="96" stroke="#67e8f9" stroke-width="3" opacity="0.85" transform="rotate(120 256 256)"/>
+    <ellipse cx="256" cy="256" rx="128" ry="72" stroke="#c084fc" stroke-width="2.5" opacity="0.9" transform="rotate(30 256 256)"/>
+    <ellipse cx="256" cy="256" rx="128" ry="72" stroke="#38e0ff" stroke-width="2.5" opacity="0.85" transform="rotate(90 256 256)"/>
+    <ellipse cx="256" cy="256" rx="128" ry="72" stroke="#a78bfa" stroke-width="2.5" opacity="0.85" transform="rotate(150 256 256)"/>
+    <ellipse cx="256" cy="256" rx="86" ry="50" stroke="#67e8f9" stroke-width="2.2" opacity="0.9" transform="rotate(15 256 256)"/>
+    <ellipse cx="256" cy="256" rx="86" ry="50" stroke="#d8b4fe" stroke-width="2.2" opacity="0.9" transform="rotate(75 256 256)"/>
+    <ellipse cx="256" cy="256" rx="86" ry="50" stroke="#38e0ff" stroke-width="2.2" opacity="0.85" transform="rotate(135 256 256)"/>
+  </g>
+
+  <g stroke="#67e8f9" stroke-width="1.6" fill="none" opacity="0.75" filter="url(#glowS)">
+    <polyline points="256,196 256,168 272,152 272,132"/>
+    <polyline points="256,316 256,344 240,360 240,380"/>
+    <polyline points="196,256 168,256 152,240 132,240"/>
+    <polyline points="316,256 344,256 360,272 380,272"/>
+    <polyline points="212,212 196,196 176,196 176,180" opacity="0.6"/>
+    <polyline points="300,300 316,316 336,316 336,332" opacity="0.6"/>
+  </g>
+
+  <g stroke="#a78bfa" stroke-width="1.4" fill="none" opacity="0.6" filter="url(#glowS)">
+    <polyline points="284,212 304,192 324,192 324,172"/>
+    <polyline points="228,300 208,320 188,320 188,340"/>
+  </g>
+
+  <circle cx="256" cy="256" r="58" fill="url(#core)" opacity="0.85" filter="url(#blur6)"/>
+  <circle cx="256" cy="256" r="26" fill="#e0fbff" filter="url(#glowL)"/>
+  <circle cx="256" cy="256" r="14" fill="#ffffff"/>
+  <circle cx="256" cy="256" r="44" fill="none" stroke="#7dd3fc" stroke-width="1.5" opacity="0.8" filter="url(#glowS)"/>
+  <circle cx="256" cy="256" r="64" fill="none" stroke="#c084fc" stroke-width="1.2" opacity="0.55" filter="url(#glowS)"/>
+
+  <g fill="#ffffff">
+    <circle cx="96" cy="120" r="1.8" opacity="0.9"/>
+    <circle cx="420" cy="140" r="1.5" opacity="0.8"/>
+    <circle cx="140" cy="400" r="1.6" opacity="0.85"/>
+    <circle cx="392" cy="388" r="1.8" opacity="0.9"/>
+    <circle cx="66" cy="268" r="1.3" opacity="0.7"/>
+    <circle cx="452" cy="252" r="1.4" opacity="0.75"/>
+    <circle cx="256" cy="64" r="1.5" opacity="0.8"/>
+    <circle cx="244" cy="452" r="1.3" opacity="0.7"/>
+    <circle cx="170" cy="86" r="1.2" opacity="0.6"/>
+    <circle cx="342" cy="430" r="1.4" opacity="0.7"/>
+    <circle cx="118" cy="330" r="1.1" opacity="0.55"/>
+    <circle cx="404" cy="204" r="1.2" opacity="0.6"/>
+  </g>
+</svg>

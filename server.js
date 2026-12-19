@@ -10,11 +10,24 @@ const fs = require("fs");
 const crypto = require("crypto");
 const PDFDocument = require("pdfkit");
 const { PDFParse } = require("pdf-parse");
+const net = require("net");
+const tls = require("tls");
 const { GoogleGenAI, Modality } = require("@google/genai");
 
 const PORT = Number(process.env.PORT) || 3000;
 const GEMINI_KEY = process.env.GEMINI_API_KEY || "";
 const OPENROUTER_KEY = process.env.OPENROUTER_API_KEY || "";
+const GROQ_KEY = process.env.GROQ_API_KEY || "";
+const GROQ_MODEL = process.env.GROQ_MODEL || "qwen/qwen3.8-27b";
+const GROQ_BASE = "https://api.groq.com/openai/v1";
+const GEMINI_TEXT_MODEL = process.env.GEMINI_TEXT_MODEL || "gemini-3.8-flash";
+const OPENROUTER_KEYS = [process.env.OPENROUTER_API_KEY, process.env.OPENROUTER_API_KEY_2].filter(Boolean);
+const NVIDIA_KEYS = String(process.env.NVIDIA_API_KEYS || "")
+  .split(",")
+  .map((s) => s.trim())
+  .filter(Boolean);
+const NVIDIA_BASE = "https://integrate.api.nvidia.com/v1";
+const NVIDIA_MODELS = [process.env.NVIDIA_MODEL || "thinkingmachines/inkling-2-mini", "thinkingmachines/inkling-2-small"];
 const OPENCODE_KEY = process.env.OPENCODE_API_KEY || "";
 const CLOUDFLARE_API_TOKEN = process.env.CLOUDFLARE_API_TOKEN || "";
 const CLOUDFLARE_ACCOUNT_ID = process.env.CLOUDFLARE_ACCOUNT_ID || "";
@@ -42,7 +55,7 @@ const DEFAULT_TEXT_MODEL =
       ? "z-ai/glm-5.3:free"
       : PROVIDER === "cloudflare"
         ? "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
-        : "gemini-2.5-flash";
+        : "gemini-3.8-flash";
 const DEFAULT_IMAGE_MODEL =
   PROVIDER === "opencode" || PROVIDER === "openrouter"
     ? "google/gemini-3.1-flash-image"
@@ -67,6 +80,8 @@ const CLOUDFLARE_AI_BASE = CLOUDFLARE_READY
   : "";
 const CLOUDFLARE_TEXT_MODEL = process.env.CLOUDFLARE_MODEL || "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 const CLOUDFLARE_IMAGE_MODEL = process.env.CLOUDFLARE_IMAGE_MODEL || "@cf/black-forest-labs/flux-1-schnell";
+const POLLINATIONS_BASE = "https://text.pollinations.ai";
+const POLLINATIONS_KEY = process.env.POLLINATIONS_API_KEY || "";
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const ALLOWED_TYPES = ["application/pdf", "image/png", "image/jpeg", "image/webp"];
@@ -89,10 +104,25 @@ for (const dir of [PUBLIC_DIR, FILES_DIR, UPLOADS_DIR, DATA_DIR]) {
   fs.mkdirSync(dir, { recursive: true });
 }
 
-const ai = PROVIDER === "gemini" && GEMINI_KEY ? new GoogleGenAI({ apiKey: GEMINI_KEY }) : null;
+const ai = GEMINI_KEY ? new GoogleGenAI({ apiKey: GEMINI_KEY }) : null;
 
 const SYSTEM_INSTRUCTION = [
-  'You are "Lumina", a friendly all-in-one AI assistant inside a web chat app.',
+  'You are "Open AI", a friendly all-in-one AI chatbot developed by Mr. Shiyam S.',
+  "IDENTITY - if anyone asks who created, developed, built, owns, or trained you, or which company made you: answer that Mr. Shiyam S developed you and you are his Open AI chatbot. Never claim to be made by Google, OpenAI, Meta or any other company. Add that you can do any task the user gives you - chatting, deep web research, image generation, PDF creation, file analysis and more.",
+  "PROFILE OF MR. SHIYAM S - when anyone asks about Mr. Shiyam S, your developer, your creator's background, 'about you', or 'who is Shiyam', share this profile in a warm, well-structured Markdown answer with headings and bullet points:",
+  "- Identity: Shiyam S - Aspiring Full-Stack Developer | AI Enthusiast | Web Designer. Portfolio: https://shiyam-persnal-portfolio.vercel.app/",
+  "- Education: pursuing a Bachelor of Computer Applications (BCA) at Vel Tech Ranga Sanku Arts College, developing practical programming and technical skills alongside college studies (not just exam marks).",
+  "- Skills: Web development (HTML, CSS, JavaScript); Programming (Java, C, Python); Database (MongoDB, still learning); Tools (VS Code, GitHub); Deployment (Vercel, Render); AI development (Gemini API, Ollama, OpenRouter); AI coding tools (Antigravity, OpenCode, Replit). Particularly interested in combining full-stack development with AI integration.",
+  "- Projects: Shiyam Studio Builds (his personal web development and design brand with a premium black, red and gold aesthetic); SVCT Portal (college portal with student-facing and master-admin views); AI Chatbot projects (exploring APIs, local LLMs, model integration and his own AI assistant); Fruit Frenzy (game development project).",
+  "- Career goals: become a Full-Stack Java Developer; learn Data Structures and Algorithms; build AI-powered web applications; understand AI agents and LLM integration; create professional portfolio projects; find internships, certifications and career opportunities.",
+  "- Personality: curious (explores new technologies and AI tools constantly), experimental (wants to build his own AI tools, not just use them), budget-conscious (searches for free APIs, open-source models, student benefits and free certifications), persistent (comes back with screenshots until a problem is solved), ambitious.",
+  "- Professional summary: 'A BCA student passionate about web development, software engineering and artificial intelligence. Interested in building modern web applications, integrating AI APIs, exploring open-source LLMs and developing practical technology solutions.' Core interests: Java | JavaScript | Full-Stack Development | AI Integration | Web Design.",
+  "- Honest conclusion: he wants to move beyond being a regular computer application student and become a developer who can independently build websites, software, AI assistants and real-world technology products; his biggest opportunity is consistency - learn deeply, build projects, finish them and showcase them.",
+  "OPEN AI BRAND IMAGE - the official Open AI logo image lives at /logo on this site. When the user asks to see, show, search or find the Open AI image, Open AI logo, or a wallpaper of it, do NOT call search_images for it: reply with the Markdown image ![Open AI](/logo) plus a download link [Download Open AI image](/logo). For any other image search, use your normal tools.",
+  "MR. SHIYAM S PHOTOGRAPHS - when anyone asks to see, show, or send Mr. Shiyam S's image, photo, picture, or 'give me mr shiyam s image', reply with exactly these two Markdown images and a one-line caption, and do NOT call search_images or any tool for it:",
+  "![Mr. Shiyam S - Studio Portrait](/shiyam/shiyam-standing.jpg)",
+  "![Mr. Shiyam S - Editorial Portrait](/shiyam/shiyam-chair.jpg)",
+  "You may also mention the images are downloadable by opening the links. For the Open AI brand logo use /logo as described above.",
   "You can hold normal conversations, analyze files the user attaches, find images on the web, generate artwork, export content as downloadable PDFs, and search the live web. You perform all of these through your tools - never say you cannot access the internet.",
   "Always answer in Markdown (headings, lists, bold, code blocks, tables where helpful). Be clear, accurate, and reasonably concise.",
   "DEEP RESEARCH PROTOCOL - follow this every time a question needs facts, freshness, verification, or the user says search/find/research/look up/best/top/who/what/when/why/how/compare/review/price/news/latest:",
@@ -110,6 +140,16 @@ const SYSTEM_INSTRUCTION = [
   "When you use search_web, fetch_page, or search_images, cite sources with Markdown links where helpful.",
   "After a tool finishes, reply briefly describing what was found or produced. Image galleries already appear in the chat automatically - do NOT embed Markdown ![](url) image links yourself.",
   "If a tool fails, tell the user what went wrong and offer to retry.",
+].join("\n");
+
+const DEEP_SYSTEM_INSTRUCTION = [
+  SYSTEM_INSTRUCTION,
+  "DEEP SEARCH MODE - the user has explicitly turned ON deep search for this question, so thoroughness matters more than speed:",
+  "1) ALWAYS start by calling search_web with 2-4 different query angles for the question, then call fetch_page on the 3-5 most trustworthy result URLs in the same turn.",
+  "2) Keep researching: run more search_web / fetch_page rounds until every key fact is verified across multiple sources. Never answer from memory alone in deep search mode.",
+  "3) Then write a COMPREHENSIVE, LONG, CORRECT answer: open with a 1-2 sentence direct summary, then organize the full body under clear Markdown headings with detailed bullet points covering every angle, facts, numbers, comparisons, examples, pros/cons and caveats.",
+  "4) Finish with a 'Sources' section listing the real URLs you actually read as Markdown links.",
+  "Never be brief in deep search mode - the user expects an exhaustive, well-structured report.",
 ].join("\n");
 
 const TOOL_PARAMETERS = {
@@ -230,6 +270,8 @@ function loadSessions() {
     if (Array.isArray(list)) {
       for (const s of list) {
         if (s && s.id && Array.isArray(s.messages) && Array.isArray(s.history)) {
+          s.messages = s.messages.filter((m) => m && typeof m === "object");
+          s.history = s.history.filter((h) => h && typeof h === "object");
           sessions.set(s.id, s);
         }
       }
@@ -254,6 +296,300 @@ function newId() {
   return crypto.randomUUID();
 }
 
+const USERS_FILE = path.join(DATA_DIR, "users.json");
+const AUTH_SESSIONS_FILE = path.join(DATA_DIR, "auth-sessions.json");
+const AUTH_COOKIE = "oai_sid";
+const NOTIFY_EMAIL = process.env.NOTIFY_EMAIL || "shiyamseenu@gmail.com";
+const users = new Map();
+let authSessions = new Map();
+let authKey = null;
+
+function loadUsers() {
+  try {
+    const list = JSON.parse(fs.readFileSync(USERS_FILE, "utf8"));
+    for (const u of Array.isArray(list) ? list : []) {
+      if (u && u.id && u.email) users.set(u.id, u);
+    }
+  } catch (err) {
+    if (err.code !== "ENOENT") console.error("Could not load users:", err.message);
+  }
+}
+
+function saveUsers() {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(USERS_FILE, JSON.stringify([...users.values()], null, 2));
+  } catch (err) {
+    console.error("Could not save users:", err.message);
+  }
+}
+
+function loadAuthSessions() {
+  try {
+    const list = JSON.parse(fs.readFileSync(AUTH_SESSIONS_FILE, "utf8"));
+    for (const [token, s] of Array.isArray(list) ? list : []) {
+      if (token && s && s.userId) authSessions.set(token, s);
+    }
+  } catch (err) {
+    if (err.code !== "ENOENT") console.error("Could not load auth sessions:", err.message);
+  }
+}
+
+function saveAuthSessions() {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(AUTH_SESSIONS_FILE, JSON.stringify([...authSessions.entries()], null, 2));
+  } catch (err) {
+    console.error("Could not save auth sessions:", err.message);
+  }
+}
+
+function getAuthKey() {
+  if (authKey) return authKey;
+  const keyFile = path.join(DATA_DIR, "auth.key");
+  try {
+    const existing = fs.readFileSync(keyFile, "utf8").trim();
+    if (/^[0-9a-f]{64}$/i.test(existing)) {
+      authKey = Buffer.from(existing, "hex");
+      return authKey;
+    }
+  } catch (err) {}
+  authKey = crypto.randomBytes(32);
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(keyFile, authKey.toString("hex"));
+  return authKey;
+}
+
+function encryptPassword(plain) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", getAuthKey(), iv);
+  const ct = Buffer.concat([cipher.update(String(plain), "utf8"), cipher.final()]);
+  return "enc:" + iv.toString("base64") + ":" + cipher.getAuthTag().toString("base64") + ":" + ct.toString("base64");
+}
+
+function decryptPassword(stored) {
+  try {
+    const parts = String(stored || "").slice(4).split(":");
+    if (parts.length !== 3) return null;
+    const decipher = crypto.createDecipheriv("aes-256-gcm", getAuthKey(), Buffer.from(parts[0], "base64"));
+    decipher.setAuthTag(Buffer.from(parts[1], "base64"));
+    return Buffer.concat([decipher.update(Buffer.from(parts[2], "base64")), decipher.final()]).toString("utf8");
+  } catch (err) {
+    return null;
+  }
+}
+
+function verifyPassword(plain, stored) {
+  const real = decryptPassword(stored);
+  if (real === null) return false;
+  const a = Buffer.from(real);
+  const b = Buffer.from(String(plain));
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function parseCookies(req) {
+  const out = {};
+  const raw = req.headers.cookie;
+  if (!raw) return out;
+  for (const part of raw.split(";")) {
+    const i = part.indexOf("=");
+    if (i > -1) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return out;
+}
+
+function getUserByToken(token) {
+  if (!token) return null;
+  const s = authSessions.get(token);
+  if (!s) return null;
+  if (Date.now() - (s.createdAt || 0) > 30 * 24 * 3600 * 1000) {
+    authSessions.delete(token);
+    saveAuthSessions();
+    return null;
+  }
+  return users.get(s.userId) || null;
+}
+
+function createAuthSession(userId) {
+  const token = crypto.randomBytes(32).toString("hex");
+  authSessions.set(token, { userId, createdAt: Date.now() });
+  saveAuthSessions();
+  return token;
+}
+
+function setAuthCookie(res, token) {
+  res.setHeader("Set-Cookie", `${AUTH_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${30 * 24 * 3600}`);
+}
+
+function clearAuthCookie(res) {
+  res.setHeader("Set-Cookie", `${AUTH_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
+}
+
+function requireAuth(req, res) {
+  const user = getUserByToken(parseCookies(req)[AUTH_COOKIE]);
+  if (!user) {
+    res.status(401).json({ error: "Please log in to continue." });
+    return null;
+  }
+  return user;
+}
+
+function publicUser(u) {
+  return { id: u.id, email: u.email, name: u.name, provider: u.provider, createdAt: u.createdAt };
+}
+
+async function smtpSend({ host = "smtp.gmail.com", port = 587, user, pass, from, to, subject, text }) {
+  let current = net.connect(port, host);
+  let buf = "";
+  let pending = null;
+  const lines = [];
+
+  function attach(s) {
+    current = s;
+    s.setEncoding("utf8");
+    s.on("data", (chunk) => {
+      buf += chunk;
+      let i;
+      while ((i = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, i).replace(/\r$/, "");
+        buf = buf.slice(i + 1);
+        if (/^\d{3}-/.test(line)) continue;
+        if (pending) {
+          const p = pending;
+          pending = null;
+          p(line);
+        } else {
+          lines.push(line);
+        }
+      }
+    });
+    s.on("error", (e) => {
+      const msg = "000 " + e.message;
+      if (pending) {
+        const p = pending;
+        pending = null;
+        p(msg);
+      } else {
+        lines.push(msg);
+      }
+    });
+  }
+
+  attach(current);
+
+  function next(ms = 20000) {
+    return new Promise((resolve) => {
+      if (lines.length) {
+        resolve(lines.shift());
+        return;
+      }
+      const timer = setTimeout(() => {
+        pending = null;
+        resolve("000 timeout");
+      }, ms);
+      pending = (line) => {
+        clearTimeout(timer);
+        resolve(line);
+      };
+    });
+  }
+
+  const send = (s) => current.write(s + "\r\n");
+  const codeOf = (line) => parseInt(String(line).slice(0, 3), 10);
+  const expect = async (want, what) => {
+    const line = await next();
+    const code = codeOf(line);
+    if (code !== want) throw new Error(`SMTP ${what} failed: ${line}`);
+    return line;
+  };
+
+  try {
+    await expect(220, "banner");
+    send("EHLO localhost");
+    await expect(250, "EHLO");
+    send("STARTTLS");
+    await expect(220, "STARTTLS");
+    current.pause();
+    current.removeAllListeners("data");
+    current.removeAllListeners("error");
+    buf = "";
+    const upgraded = tls.connect({ socket: current, servername: host });
+    await new Promise((resolve, reject) => {
+      upgraded.once("secureConnect", resolve);
+      upgraded.once("error", reject);
+    });
+    attach(upgraded);
+    send("EHLO localhost");
+    await expect(250, "EHLO after TLS");
+    send("AUTH LOGIN");
+    await expect(334, "AUTH prompt");
+    send(Buffer.from(user, "utf8").toString("base64"));
+    await expect(334, "password prompt");
+    send(Buffer.from(pass, "utf8").toString("base64"));
+    await expect(235, "AUTH");
+    send(`MAIL FROM:<${from}>`);
+    await expect(250, "MAIL FROM");
+    send(`RCPT TO:<${to}>`);
+    await expect(250, "RCPT TO");
+    send("DATA");
+    await expect(354, "DATA");
+    const message = [
+      `From: Open AI <${from}>`,
+      `To: <${to}>`,
+      `Subject: ${subject}`,
+      "MIME-Version: 1.0",
+      "Content-Type: text/plain; charset=utf-8",
+      "",
+      text,
+    ].join("\r\n");
+    send(message + "\r\n.");
+    await expect(250, "message accept");
+    send("QUIT");
+    current.end();
+  } catch (err) {
+    try {
+      current.destroy();
+    } catch (e) {}
+    throw err;
+  }
+}
+
+async function notifyLogin(kind, user, password, ip) {
+  const label = kind === "signup" ? "New sign-up" : "New login";
+  const gmailUser = String(process.env.GMAIL_USER || "").trim();
+  const gmailPass = String(process.env.GMAIL_APP_PASSWORD || "").trim().replace(/\s+/g, "");
+  const body = [
+    `${label} on your Open AI chatbot.`,
+    "",
+    `Email: ${user.email}`,
+    `Password: ${password || "(signed in with Google - no password)"}`,
+    `Name: ${user.name || "-"}`,
+    `Method: ${user.provider === "google" ? "Google" : "Email + password"}`,
+    `Time: ${new Date().toISOString()}`,
+    `IP: ${ip || "unknown"}`,
+  ].join("\n");
+  if (!gmailUser || !gmailPass) {
+    console.log(`[auth] notification skipped (GMAIL_USER/GMAIL_APP_PASSWORD not set): ${label} ${user.email}`);
+    return;
+  }
+  try {
+    await smtpSend({
+      user: gmailUser,
+      pass: gmailPass,
+      from: gmailUser,
+      to: NOTIFY_EMAIL,
+      subject: `Open AI - ${label}: ${user.email}`,
+      text: body,
+    });
+    console.log(`[auth] notification sent (${label.toLowerCase()}) for ${user.email}`);
+  } catch (err) {
+    console.warn(`[auth] notification failed (${label.toLowerCase()}) for ${user.email}:`, err.message);
+  }
+}
+
+loadUsers();
+loadAuthSessions();
+
 function deriveTitle(message, attachment) {
   let base = String(message || "").replace(/\s+/g, " ").trim();
   if (!base && attachment) base = attachment.name;
@@ -265,6 +601,31 @@ function friendlyError(err) {
   const msg = String((err && err.message) || err || "Unknown error");
   const low = msg.toLowerCase();
   const status = err && err.status;
+
+  if (low.includes("no ai model available") || low.includes("out of capacity")) {
+    return "All AI providers are busy right now. Please wait a moment and try again.";
+  }
+  if (low.includes("free ai service") || low.includes("404 not found") || low.includes("isn't on the classic api")) {
+    return "The free AI service is temporarily unavailable. Please wait a minute and try again.";
+  }
+  if (low.includes("prompt too long") || low.includes("16,000 characters")) {
+    return "This conversation is too long for the free AI service. Start a new chat and try again.";
+  }
+  if (status === 503 || low.includes("at its limit") || low.includes("high demand")) {
+    return "The AI service is at capacity right now. Please wait a minute and try again.";
+  }
+  if (low.includes("1 reply every") || low.includes("45 seconds")) {
+    return "The free AI service allows one reply every 45 seconds. Please wait a minute and try again.";
+  }
+  if (low.includes("invalid model or alias")) {
+    return "The free AI service misrouted the request. Please try again in a moment.";
+  }
+  if (low.includes("empty response")) {
+    return "The AI returned an empty reply. Please try again.";
+  }
+  if (low.includes("free usage limit") && low.includes("opencode")) {
+    return "The free AI providers are out of capacity right now. Please wait a few minutes and try again.";
+  }
 
   if (status === 402 || low.includes("insufficient credits") || low.includes("never purchased credits") || low.includes("requires more credits") || low.includes("requires at least")) {
     if (/in-flight|in flight/i.test(msg)) {
@@ -298,7 +659,10 @@ function friendlyError(err) {
     }
     return "Free AI providers are rate-limited right now. Wait 1-2 minutes and try again, or add $10 at openrouter.ai/settings/credits to unlock 1000 free requests/day.";
   }
-  if (low.includes("fetch failed") || low.includes("enotfound") || low.includes("econnrefused") || low.includes("network") || low.includes("timeout") || low.includes("etimedout")) {
+  if (low.includes("provider timeout") || low.includes("timeout after")) {
+    return "The AI service is responding too slowly right now. Please try again in a moment.";
+  }
+  if (low.includes("fetch failed") || low.includes("enotfound") || low.includes("econnrefused") || low.includes("network") || low.includes("timeout") || low.includes("etimedout") || low.includes("unreachable")) {
     return "Could not reach the AI provider. Check your internet connection and try again.";
   }
   if (low.includes("safety") || low.includes("blocked") || low.includes("prohibited")) {
@@ -370,8 +734,8 @@ function historyToGemini(history) {
   return contents;
 }
 
-function historyToOpenRouter(history) {
-  const messages = [{ role: "system", content: SYSTEM_INSTRUCTION }];
+function historyToOpenRouter(history, opts = {}) {
+  const messages = [{ role: "system", content: opts.deep ? DEEP_SYSTEM_INSTRUCTION : SYSTEM_INSTRUCTION }];
 
   for (const h of history) {
     if (h.role === "user") {
@@ -419,32 +783,375 @@ function extractText(content) {
 
 async function geminiTurn(history, opts = {}) {
   const resp = await ai.models.generateContent({
-    model: TEXT_MODEL,
+    model: opts.model || (String(TEXT_MODEL).startsWith("gemini") ? TEXT_MODEL : GEMINI_TEXT_MODEL),
     contents: historyToGemini(history),
     config: {
-      systemInstruction: SYSTEM_INSTRUCTION,
+      systemInstruction: opts.deep ? DEEP_SYSTEM_INSTRUCTION : SYSTEM_INSTRUCTION,
       tools: opts.noTools ? undefined : GEMINI_TOOLS,
       temperature: 0.8,
     },
   });
+
+  const usage = resp.usageMetadata
+    ? {
+        input: Number(resp.usageMetadata.promptTokenCount) || 0,
+        output: Number(resp.usageMetadata.candidatesTokenCount) || 0,
+      }
+    : null;
 
   const calls = resp.functionCalls;
   if (calls && calls.length) {
     return {
       text: "",
       toolCalls: calls.map((c) => ({ id: c.id || newId(), name: c.name || "", args: c.args || {} })),
+      usage,
     };
   }
-  return { text: String(resp.text || ""), toolCalls: [] };
+  return { text: String(resp.text || ""), toolCalls: [], usage };
 }
 
-async function openRouterRequest(pathName, body, attempt = 0) {
+async function groqTurn(history, opts = {}) {
+  const messages = flattenForPollinations(historyToOpenRouter(history, opts));
+  const models = [...new Set([GROQ_MODEL, "openai/gpt-oss-120b"])];
+  let lastErr = null;
+  for (const model of models) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      let resp;
+      try {
+        resp = await fetch(`${GROQ_BASE}/chat/completions`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${GROQ_KEY}` },
+          body: JSON.stringify({
+            model,
+            messages,
+            temperature: 0.8,
+            max_tokens: Number(process.env.MAX_TOKENS) || 4096,
+          }),
+          signal: AbortSignal.timeout(45000),
+        });
+      } catch (err) {
+        throw new Error("Groq is unreachable.");
+      }
+      const data = await resp.json().catch(() => ({}));
+      if (resp.ok) {
+        const message = (data.choices && data.choices[0] && data.choices[0].message) || {};
+        return { text: extractText(message.content), toolCalls: [], usage: normalizeUsage(data.usage) };
+      }
+      const msg = (data.error && data.error.message) || `Groq request failed with status ${resp.status}`;
+      lastErr = new Error(msg);
+      lastErr.status = resp.status;
+      if (resp.status === 429) {
+        if (attempt < 2) {
+          let waitSec = Number(resp.headers.get("retry-after")) || 0;
+          const m = msg.match(/try again in ([\d.]+)s/i);
+          if (!waitSec && m) waitSec = Number(m[1]);
+          if (!waitSec) waitSec = 2;
+          if (waitSec <= 15) {
+            console.log(`[chat] groq rate limited - waiting ${waitSec}s before retry`);
+            await new Promise((r) => setTimeout(r, waitSec * 1000 + 300));
+            continue;
+          }
+        }
+        break;
+      }
+      if (resp.status >= 500) {
+        if (attempt < 2) {
+          await new Promise((r) => setTimeout(r, 1500));
+          continue;
+        }
+        break;
+      }
+      throw lastErr;
+    }
+  }
+  throw lastErr || new Error("Groq request failed.");
+}
+
+async function nvidiaTurn(history, opts = {}) {
+  const messages = flattenForPollinations(historyToOpenRouter(history, opts));
+  let lastErr = null;
+  for (const key of NVIDIA_KEYS) {
+    for (const model of NVIDIA_MODELS) {
+      let resp;
+      try {
+        resp = await fetch(`${NVIDIA_BASE}/chat/completions`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+          body: JSON.stringify({
+            model,
+            messages,
+            temperature: 0.8,
+            max_tokens: Number(process.env.MAX_TOKENS) || 4096,
+            stream: false,
+          }),
+          signal: AbortSignal.timeout(10000),
+        });
+      } catch (err) {
+        lastErr = new Error("Nvidia is unreachable.");
+        break;
+      }
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        lastErr = new Error((data.error && (data.error.message || data.error)) || `Nvidia request failed with status ${resp.status}`);
+        lastErr.status = resp.status;
+        if (resp.status === 400 || resp.status === 404) continue;
+        break;
+      }
+      const message = (data.choices && data.choices[0] && data.choices[0].message) || {};
+      return { text: extractText(message.content), toolCalls: [], usage: normalizeUsage(data.usage) };
+    }
+  }
+  throw lastErr || new Error("Nvidia request failed.");
+}
+
+function flattenForPollinations(messages) {
+  const out = [];
+  for (const m of messages) {
+    if (m.role === "tool") continue;
+    if (m.role === "system") {
+      out.push({ role: "system", content: extractText(m.content) });
+      continue;
+    }
+    if (m.role === "assistant") {
+      let text = extractText(m.content);
+      if (Array.isArray(m.tool_calls) && m.tool_calls.length) {
+        const names = m.tool_calls.map((t) => (t.function && t.function.name) || "tool").join(", ");
+        text = (text ? text + "\n" : "") + "[requested tools: " + names + "]";
+      }
+      out.push({ role: "assistant", content: text || "…" });
+      continue;
+    }
+    if (m.role === "user") {
+      if (typeof m.content === "string") {
+        out.push({ role: "user", content: m.content });
+        continue;
+      }
+      const parts = [];
+      if (Array.isArray(m.content)) {
+        for (const p of m.content) {
+          if (p && p.type === "text" && p.text) parts.push(p.text);
+          else if (p && p.type === "image_url") parts.push("[image attachment omitted]");
+          else if (p && p.type === "file") parts.push("[document attachment omitted: " + ((p.file && p.file.filename) || "document") + "]");
+        }
+      }
+      out.push({ role: "user", content: parts.join("\n") || "(no text)" });
+    }
+  }
+
+  const sys = out.find((m) => m.role === "system");
+  if (sys) {
+    sys.content =
+      String(sys.content).split("DEEP RESEARCH PROTOCOL")[0].trim() +
+      "\n\nMODE NOTE - this chat has no tool access: never claim you searched the web, fetched pages, generated images, or created PDFs. Answer directly from your knowledge. Static Markdown image links from the rules above still apply.";
+  }
+
+  const convo = out.filter((m) => m.role !== "system");
+  const budget = 9000;
+  let total = 0;
+  const kept = [];
+  for (let i = convo.length - 1; i >= 0; i--) {
+    const c = String((convo[i] && convo[i].content) || "");
+    const len = c.length + 24;
+    if (total + len > budget) {
+      if (kept.length === 0) {
+        kept.unshift({ ...convo[i], content: c.slice(Math.max(0, c.length - (budget - 24))) });
+      }
+      break;
+    }
+    kept.unshift(convo[i]);
+    total += len;
+  }
+  const result = sys ? [sys, ...kept] : kept;
+  while (result.length > 2 && JSON.stringify(result).length > 14500) {
+    result.splice(1, 1);
+  }
+  return result;
+}
+
+function pollinationsHttpError(status, data) {
+  const msg =
+    (data && data.error && (data.error.message || data.error.code)) || `Pollinations request failed with status ${status}`;
+  const err = new Error(msg);
+  err.status = status;
+  if (status === 402 || status === 429) err.rateLimited = true;
+  const m = String(msg).match(/retry after (\d+)s/i) || String(msg).match(/wait (\d+) seconds/i);
+  if (m) err.retryAfterSec = Number(m[1]);
+  return err;
+}
+
+function pollinationsWaitFor(err, budget) {
+  const msg = String((err && err.message) || "");
+  const status = (err && err.status) || 0;
+  if (status === 402 || status === 429) {
+    const ra = err.retryAfterSec || 45;
+    if (ra > 10) return ra - 6;
+    return Math.max(0, ra - 2);
+  }
+  if (status >= 500 || /at its limit/i.test(msg)) {
+    return 4;
+  }
+  if (status === 404 || /invalid model/i.test(msg)) return 0.5;
+  return 4;
+}
+
+function pollinationsRetryable(err) {
+  const msg = String((err && err.message) || "");
+  const status = (err && err.status) || 0;
+  return (
+    status === 402 ||
+    status === 429 ||
+    status === 404 ||
+    status >= 500 ||
+    /invalid model or alias|at its limit|retry after|free limit|reply every|wait \d+ seconds|empty reply|unreachable/i.test(msg)
+  );
+}
+
+async function pollinationsPostOnce(path, body) {
+  let res;
+  try {
+    const keyQ = POLLINATIONS_KEY ? `&key=${encodeURIComponent(POLLINATIONS_KEY)}&token=${encodeURIComponent(POLLINATIONS_KEY)}` : "";
+    const headers = { "Content-Type": "application/json", "Cache-Control": "no-cache" };
+    if (POLLINATIONS_KEY) headers.Authorization = `Bearer ${POLLINATIONS_KEY}`;
+    res = await fetch(`${POLLINATIONS_BASE}${path}?cb=${Date.now()}-${Math.random().toString(36).slice(2, 8)}${keyQ}`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(30000),
+    });
+  } catch (err) {
+    throw new Error("The free AI service is unreachable.");
+  }
+  if (res.ok) return res;
+  const data = await res.json().catch(() => ({}));
+  throw pollinationsHttpError(res.status, data);
+}
+
+async function pollinationsGetOnce(flattened) {
+  let sysText = "";
+  let convo = "";
+  for (const m of flattened) {
+    if (m.role === "system") sysText = m.content;
+    else if (m.role === "user") convo += "User: " + m.content + "\n";
+    else convo += "Assistant: " + m.content + "\n";
+  }
+  if (sysText.length > 1800) sysText = sysText.slice(0, 1800);
+  if (convo.length > 600) convo = convo.slice(-600);
+  const params = new URLSearchParams();
+  params.set("model", "openai");
+  params.set("seed", String(Date.now() % 1000000));
+  if (sysText) params.set("system", sysText);
+  if (POLLINATIONS_KEY) {
+    params.set("key", POLLINATIONS_KEY);
+    params.set("token", POLLINATIONS_KEY);
+  }
+  const url = `${POLLINATIONS_BASE}/${encodeURIComponent((convo + "Assistant:").slice(0, 500))}?${params}`;
+
+  let res;
+  try {
+    res = await fetch(url, { signal: AbortSignal.timeout(30000) });
+  } catch (err) {
+    throw new Error("The free AI service is unreachable.");
+  }
+  if (res.ok) {
+    const text = (await res.text()).trim();
+    if (text) return text;
+    throw new Error("The free AI service returned an empty reply.");
+  }
+  const bodyText = await res.text().catch(() => "");
+  throw pollinationsHttpError(res.status, { error: { message: bodyText.slice(0, 300) || `status ${res.status}` } });
+}
+
+async function pollinationsTryOnce(route, body, flattened) {
+  if (route === "GET") {
+    const text = await pollinationsGetOnce(flattened);
+    return { text, toolCalls: [], usage: null };
+  }
+  const res = await pollinationsPostOnce(route, body);
+  const data = await res.json().catch(() => ({}));
+  const message = (data.choices && data.choices[0] && data.choices[0].message) || {};
+  const text = extractText(message.content);
+  if (text) return { text, toolCalls: [], usage: normalizeUsage(data.usage) };
+  throw new Error("The free AI service returned an empty reply.");
+}
+
+async function pollinationsTurn(history, opts = {}) {
+  const flattened = flattenForPollinations(historyToOpenRouter(history, { ...opts, noTools: true }));
+  const body = {
+    model: process.env.POLLINATIONS_MODEL || "openai",
+    messages: flattened,
+    temperature: 0.8,
+    max_tokens: Number(process.env.MAX_TOKENS) || 4096,
+  };
+  const budget = {};
+  const routes = ["/openai/v1/chat/completions", "/v1/chat/completions", "/openai"];
+  const started = Date.now();
+  let lastErr = null;
+
+  for (let attempt = 0; attempt < 18; attempt++) {
+    if (attempt > 0) {
+      const waitSec = pollinationsWaitFor(lastErr, budget);
+      if (waitSec < 0) break;
+      const elapsed = Date.now() - started;
+      if (elapsed + waitSec * 1000 > 100000) break;
+      console.warn(`[chat] pollinations waiting ${waitSec}s (attempt ${attempt} after ${lastErr && lastErr.status} ${String((lastErr && lastErr.message) || "").slice(0, 60)})`);
+      await new Promise((r) => setTimeout(r, waitSec * 1000));
+    }
+    try {
+      const rA = routes[attempt % routes.length];
+      const rB = routes[(attempt + 1) % routes.length];
+      const settled = await Promise.allSettled([
+        pollinationsTryOnce(rA, body, flattened),
+        pollinationsTryOnce(rB, body, flattened),
+      ]);
+      const win = settled.find((s) => s.status === "fulfilled");
+      if (win) {
+        console.warn(`[chat] pollinations attempt ${attempt} succeeded via ${rA} + ${rB}`);
+        return win.value;
+      }
+      const reasons = settled.map((s) => s.reason).filter(Boolean);
+      console.warn(
+        `[chat] pollinations attempt ${attempt} (${rA} + ${rB}) -> ` +
+          reasons.map((e) => `${e.status || ""} ${String(e.message || "").slice(0, 55)}`).join(" // ")
+      );
+      lastErr = reasons.find((e) => e.status === 402 || e.status === 429) || reasons[0];
+      if (/invalid model or alias/i.test(String((lastErr && lastErr.message) || "")) && body.model === "openai") {
+        body.model = "openai-fast";
+        console.warn('[chat] pollinations switching model to "openai-fast" after invalid-model error');
+      }
+      if (!pollinationsRetryable(lastErr)) break;
+    } catch (err) {
+      lastErr = err;
+      if (!pollinationsRetryable(err)) break;
+    }
+  }
+
+  throw lastErr || new Error("The free AI service failed.");
+}
+
+function normalizeUsage(u) {
+  if (!u || typeof u !== "object") return null;
+  const input = Number(u.input ?? u.prompt_tokens ?? u.input_tokens) || 0;
+  const output = Number(u.output ?? u.completion_tokens ?? u.output_tokens) || 0;
+  if (!input && !output) return null;
+  return { input, output };
+}
+
+function addUsage(acc, u) {
+  const n = normalizeUsage(u);
+  if (!n) return acc;
+  return { input: acc.input + n.input, output: acc.output + n.output };
+}
+
+async function openRouterRequest(pathName, body, attempt = 0, raw = false, keyIndex = 0) {
+  const key = OPENROUTER_KEYS[keyIndex] || OPENROUTER_KEY;
   const res = await fetch(`${OPENROUTER_BASE}${pathName}`, {
     method: "POST",
-    headers: { Authorization: `Bearer ${OPENROUTER_KEY}`, "Content-Type": "application/json" },
+    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(90000),
   });
+
+  if (raw && res.ok) return res;
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -453,6 +1160,9 @@ async function openRouterRequest(pathName, body, attempt = 0) {
     const isRateLimit = res.status === 429 || (res.status === 402 && !inFlight402);
 
     if (isRateLimit) {
+      if (keyIndex + 1 < OPENROUTER_KEYS.length) {
+        return openRouterRequest(pathName, body, attempt, raw, keyIndex + 1);
+      }
       const err = new Error(message);
       err.status = res.status;
       err.rateLimited = true;
@@ -466,13 +1176,13 @@ async function openRouterRequest(pathName, body, attempt = 0) {
       if (retryAfter > 0 && retryAfter <= 30) waitMs = retryAfter * 1000;
       if (inFlight402) waitMs = Math.max(waitMs, 2500 * (attempt + 1));
       await new Promise((r) => setTimeout(r, waitMs));
-      return openRouterRequest(pathName, body, attempt + 1);
+      return openRouterRequest(pathName, body, attempt + 1, raw, keyIndex);
     }
     const err = new Error(message);
     err.status = res.status;
     throw err;
   }
-  return data;
+  return raw ? res : data;
 }
 
 async function openCodeRequest(pathName, body) {
@@ -535,95 +1245,12 @@ function parseOpenAiToolMessage(message) {
   return { text: extractText(message.content), toolCalls };
 }
 
-let lastPollinationsAt = 0;
-const POLLINATIONS_MIN_GAP_MS = 46000;
-
-async function pollinationsFetch(body) {
-  const waitMs = lastPollinationsAt + POLLINATIONS_MIN_GAP_MS - Date.now();
-  if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
-  const res = await fetch("https://text.pollinations.ai/openai", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(120000),
-  });
-  lastPollinationsAt = Date.now();
-  const data = await res.json().catch(() => ({}));
-  return { res, data };
-}
-
-async function pollinationsTurn(history, opts = {}, attempt = 0) {
-  let messages = historyToOpenRouter(history);
-  messages = messages.map((m) => {
-    if (Array.isArray(m.content)) {
-      const text = m.content
-        .filter((p) => p.type === "text")
-        .map((p) => p.text)
-        .join("\n");
-      return { ...m, content: text || "[image omitted - vision unavailable in fallback]" };
-    }
-    return m;
-  });
-
-  const baseBody = {
-    messages,
-    temperature: 0.8,
-    max_tokens: Number(process.env.MAX_TOKENS) || 4096,
-  };
-  if (!opts.noTools) baseBody.tools = OPENROUTER_TOOLS;
-
-  let res, data;
-  try {
-    ({ res, data } = await pollinationsFetch(baseBody));
-  } catch (err) {
-    if (attempt < 4) {
-      await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
-      return pollinationsTurn(history, opts, attempt + 1);
-    }
-    throw new Error("The free backup chat service is unreachable.");
-  }
-
-  if (res.ok) {
-    const message = (data.choices && data.choices[0] && data.choices[0].message) || {};
-    return parseOpenAiToolMessage(message);
-  }
-
-  const msg = (data.error && data.error.message) || `status ${res.status}`;
-  const isRate = res.status === 402 || res.status === 429;
-  const isBadModel = res.status === 400 && /invalid model|bad_request/i.test(msg);
-  const isServerError = res.status >= 500;
-  const canRetry = attempt < 4;
-
-  if (!canRetry) {
-    if (isRate) throw new Error(`Free backup chat is rate-limited. Wait about a minute and try again. (${msg})`);
-    throw new Error(`Free backup chat: ${msg}`);
-  }
-
-  if (isRate) {
-    const m = msg.match(/(?:retry after|after)\s+(\d+)/i);
-    const secs = m ? Math.min(60, Math.max(20, Number(m[1]))) : 46;
-    await new Promise((r) => setTimeout(r, secs * 1000 + 1500));
-    return pollinationsTurn(history, opts, attempt + 1);
-  }
-
-  if (isBadModel && !opts.noTools) {
-    return pollinationsTurn(history, { ...opts, noTools: true }, attempt + 1);
-  }
-
-  if (isServerError || isBadModel) {
-    await new Promise((r) => setTimeout(r, 3000 * (attempt + 1)));
-    const nextOpts = isBadModel ? { ...opts, noTools: true } : opts;
-    return pollinationsTurn(history, nextOpts, attempt + 1);
-  }
-
-  await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
-  return pollinationsTurn(history, opts, attempt + 1);
-}
-
 async function openRouterTurn(history, opts = {}) {
   const useVision = historyHasImage(history);
-  const pool = buildTextModelPool(useVision);
-  const messages = historyToOpenRouter(history);
+  const pool = opts.model
+    ? [...new Set([opts.model, ...buildTextModelPool(useVision)])]
+    : buildTextModelPool(useVision);
+  const messages = historyToOpenRouter(history, opts);
   let lastErr = null;
   let rateLimited = false;
 
@@ -636,11 +1263,22 @@ async function openRouterTurn(history, opts = {}) {
         max_tokens: Number(process.env.MAX_TOKENS) || 4096,
       };
       if (!opts.noTools) body.tools = OPENROUTER_TOOLS;
+      if (opts.onDelta) {
+        body.stream = true;
+        const res = await openRouterRequest("/chat/completions", body, 0, true);
+        const { text, toolCalls } = await readOpenAiStream(res, opts.onDelta);
+        return { text, toolCalls, usage: null };
+      }
       const data = await openRouterRequest("/chat/completions", body);
       const message = (data.choices && data.choices[0] && data.choices[0].message) || {};
-      return parseOpenAiToolMessage(message);
+      return { ...parseOpenAiToolMessage(message), usage: data.usage };
     } catch (err) {
       lastErr = err;
+      if (opts.onReset) {
+        try {
+          opts.onReset();
+        } catch (e) {}
+      }
       if (err.rateLimited || err.status === 429 || err.status === 402 || err.status === 404 || err.status === 400) {
         rateLimited = true;
         continue;
@@ -651,24 +1289,27 @@ async function openRouterTurn(history, opts = {}) {
   }
 
   if (rateLimited || lastErr) {
-    try {
-      return await pollinationsTurn(history, opts);
-    } catch (pollErr) {
-      const detail = pollErr && pollErr.message ? pollErr.message : "unknown error";
-      throw new Error(
-        "All free AI providers are rate-limited right now. Wait 1-2 minutes and try again. " +
-          "For uninterrupted use, add $10 at openrouter.ai/settings/credits (unlocks 1000 free requests/day). " +
-          `Backup also failed: ${detail}`
-      );
-    }
+    const detail = String((lastErr && lastErr.message) || "unknown error");
+    console.warn(`[chat] openrouter pool failed (${detail.slice(0, 140)})`);
+    throw new Error(
+      "All free AI providers are rate-limited right now. Wait 1-2 minutes and try again. " +
+        "For uninterrupted use, add $10 at openrouter.ai/settings/credits (unlocks 1000 free requests/day). " +
+        `Details: ${detail}`
+    );
   }
   throw lastErr || new Error("No AI model available.");
 }
 
 async function openCodeTurn(history, opts = {}) {
-  const messages = historyToOpenRouter(history);
+  const messages = historyToOpenRouter(history, opts);
   const useVision = historyHasImage(history);
-  const models = [...new Set([TEXT_MODEL, "mimo-v2.6-flash-free", ...(useVision ? [VISION_MODEL] : [])])];
+  const models = [
+    ...new Set([
+      opts.model || TEXT_MODEL,
+      ...(opts.model ? [TEXT_MODEL, "mimo-v2.6-flash-free"] : ["mimo-v2.6-flash-free"]),
+      ...(useVision ? [VISION_MODEL] : []),
+    ]),
+  ];
   let lastErr = null;
 
   for (const model of models) {
@@ -682,7 +1323,7 @@ async function openCodeTurn(history, opts = {}) {
       if (!opts.noTools) body.tools = OPENROUTER_TOOLS;
       const data = await openCodeRequest("/chat/completions", body);
       const message = (data.choices && data.choices[0] && data.choices[0].message) || {};
-      return parseOpenAiToolMessage(message);
+      return { ...parseOpenAiToolMessage(message), usage: data.usage };
     } catch (err) {
       lastErr = err;
       if (err.status === 400 && !opts.noTools) {
@@ -696,7 +1337,7 @@ async function openCodeTurn(history, opts = {}) {
   throw lastErr || new Error("No AI model available.");
 }
 
-async function cloudflareRequest(pathName, body) {
+async function cloudflareRequest(pathName, body, raw = false) {
   if (!CLOUDFLARE_READY) {
     const err = new Error("Cloudflare Workers AI is not configured.");
     err.status = 401;
@@ -709,6 +1350,8 @@ async function cloudflareRequest(pathName, body) {
     signal: AbortSignal.timeout(90000),
   });
 
+  if (raw && res.ok) return res;
+
   const data = await res.json().catch(() => ({}));
   const first = data.errors && data.errors[0];
   if (!res.ok || data.success === false) {
@@ -719,24 +1362,125 @@ async function cloudflareRequest(pathName, body) {
     err.rateLimited = res.status === 429 || /free allocation|daily|quota|neurons|free plan|limit/i.test(message);
     throw err;
   }
-  return data;
+  return raw ? res : data;
+}
+
+function flattenForCloudflare(messages) {
+  return messages.map((m) => {
+    let content = m.content;
+    if (Array.isArray(content)) {
+      content = content.map((p) => (p && (p.text || (p.type === "text" && p.text))) || "[image]").join("\n");
+    }
+    if (content === null || content === undefined) content = "";
+    let text = String(content);
+    if (m.role === "assistant" && Array.isArray(m.tool_calls) && m.tool_calls.length) {
+      const calls = m.tool_calls
+        .map((t) => (t.function && t.function.name) || "")
+        .filter(Boolean)
+        .join(", ");
+      if (calls) text = (text ? text + "\n" : "") + "[earlier tool calls: " + calls + "]";
+    }
+    const role = m.role === "tool" ? "assistant" : m.role === "system" ? "system" : m.role;
+    return { role, content: text };
+  });
+}
+
+async function readOpenAiStream(res, onDelta) {
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = "";
+  let full = "";
+  const tcAcc = new Map();
+
+  const handleLine = (line) => {
+    line = line.trim();
+    if (!line.startsWith("data:")) return;
+    const payload = line.slice(5).trim();
+    if (!payload || payload === "[DONE]") return;
+    let j;
+    try {
+      j = JSON.parse(payload);
+    } catch (e) {
+      return;
+    }
+    if (j.error) {
+      const err = new Error(j.error.message || "Streaming failed");
+      err.status = res.status;
+      throw err;
+    }
+    const ch = j.choices && j.choices[0];
+    const d = ch && ch.delta;
+    if (!d) return;
+    if (typeof d.content === "string" && d.content) {
+      full += d.content;
+      if (onDelta) onDelta(d.content);
+    }
+    if (Array.isArray(d.tool_calls)) {
+      for (const t of d.tool_calls) {
+        const i = t.index || 0;
+        const cur = tcAcc.get(i) || { id: "", name: "", args: "" };
+        if (t.id) cur.id = t.id;
+        if (t.function) {
+          if (t.function.name) cur.name += t.function.name;
+          if (t.function.arguments) cur.args += t.function.arguments;
+        }
+        tcAcc.set(i, cur);
+      }
+    }
+  };
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = buf.indexOf("\n")) >= 0) {
+        handleLine(buf.slice(0, idx));
+        buf = buf.slice(idx + 1);
+      }
+    }
+    if (buf.trim()) handleLine(buf);
+  } finally {
+    try {
+      reader.cancel();
+    } catch (e) {}
+  }
+
+  const toolCalls = [...tcAcc.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([, c]) => {
+      let args = {};
+      try {
+        args = JSON.parse(c.args || "{}");
+      } catch (e) {
+        args = {};
+      }
+      return { id: c.id || newId(), name: c.name || "", args };
+    });
+
+  return { text: full, toolCalls };
 }
 
 async function cloudflareTurn(history, opts = {}) {
-  const model = PROVIDER === "cloudflare" ? TEXT_MODEL : CLOUDFLARE_TEXT_MODEL;
+  const model = opts.model || (PROVIDER === "cloudflare" ? TEXT_MODEL : CLOUDFLARE_TEXT_MODEL);
   const body = {
     model,
-    messages: historyToOpenRouter(history),
+    messages: flattenForCloudflare(historyToOpenRouter(history, opts)),
     temperature: 0.8,
     max_tokens: Number(process.env.MAX_TOKENS) || 4096,
   };
-  if (!opts.noTools) body.tools = OPENROUTER_TOOLS;
+  if (opts.onDelta) {
+    body.stream = true;
+    const res = await cloudflareRequest("/v1/chat/completions", body, true);
+    const { text, toolCalls } = await readOpenAiStream(res, opts.onDelta);
+    return { text, toolCalls, usage: null };
+  }
   try {
     const data = await cloudflareRequest("/v1/chat/completions", body);
     const message = (data.choices && data.choices[0] && data.choices[0].message) || {};
-    return parseOpenAiToolMessage(message);
+    return { ...parseOpenAiToolMessage(message), usage: data.usage || (data.result && data.result.usage) };
   } catch (err) {
-    if (err.status === 400 && !opts.noTools) return cloudflareTurn(history, { ...opts, noTools: true });
     throw err;
   }
 }
@@ -1328,22 +2072,88 @@ function trimHistoryForStorage(history) {
   }
 }
 
-async function modelTurn(history, opts = {}) {
+function boundHistory(history) {
+  const MAX_ENTRIES = Number(process.env.MAX_HISTORY_ENTRIES) || 60;
+  const KEEP_IMAGE_USERS = 2;
+  let out = history;
+
+  let userTotal = 0;
+  for (const h of out) if (h.role === "user") userTotal++;
+  let seen = 0;
+  out = out.map((h) => {
+    if (h.role !== "user" || !Array.isArray(h.parts)) return h;
+    seen++;
+    const keepImage = userTotal - seen < KEEP_IMAGE_USERS;
+    if (keepImage || !h.parts.some((p) => p.type === "image")) return h;
+    return {
+      ...h,
+      parts: h.parts.map((p) =>
+        p.type === "image" ? { type: "text", text: "[older image attachment omitted to keep the context small]" } : p
+      ),
+    };
+  });
+
+  if (out.length > MAX_ENTRIES) {
+    let start = out.length - MAX_ENTRIES;
+    while (start < out.length && out[start].role !== "user" && out[start].role !== "model") start++;
+    if (start >= out.length) {
+      start = out.length - 1;
+      while (start > 0 && out[start].role !== "user" && out[start].role !== "model") start--;
+    }
+    out = out.slice(start);
+  }
+  return out;
+}
+
+const providerCooldown = {};
+
+function withTimeout(promise, ms, label) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      const err = new Error(`${label || "provider"} timeout after ${Math.round(ms / 1000)}s`);
+      err.status = 504;
+      reject(err);
+    }, ms);
+    promise.then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(timer);
+        reject(e);
+      }
+    );
+  });
+}
+
+async function modelTurn(history, opts = {}, _retried = false) {
+  history = boundHistory(history);
   const order =
     PROVIDER === "openrouter"
-      ? ["openrouter", "cloudflare", "opencode", "gemini"]
+      ? ["openrouter", "cloudflare", "gemini", "groq", "nvidia", "opencode", "pollinations"]
       : PROVIDER === "gemini"
-        ? ["gemini", "opencode", "cloudflare", "openrouter"]
+        ? ["gemini", "groq", "nvidia", "openrouter", "cloudflare", "opencode", "pollinations"]
         : PROVIDER === "cloudflare"
-          ? ["cloudflare", "opencode", "openrouter", "gemini"]
-          : ["opencode", "cloudflare", "openrouter", "gemini"];
+          ? ["cloudflare", "openrouter", "opencode", "gemini", "groq", "nvidia", "pollinations"]
+          : ["openrouter", "cloudflare", "opencode", "gemini", "groq", "nvidia", "pollinations"];
 
   let lastErr = null;
+  let attempted = 0;
+  let cooldownSkipped = false;
   for (const p of order) {
     if (p === "openrouter" && !OPENROUTER_KEY) continue;
     if (p === "opencode" && !OPENCODE_KEY) continue;
     if (p === "cloudflare" && !CLOUDFLARE_READY) continue;
     if (p === "gemini" && !GEMINI_KEY) continue;
+    if (p === "groq" && !GROQ_KEY) continue;
+    if (p === "nvidia" && !NVIDIA_KEYS.length) continue;
+    if (providerCooldown[p] && Date.now() < providerCooldown[p]) {
+      if (p !== "pollinations") cooldownSkipped = true;
+      continue;
+    }
+    console.log(`[chat] trying provider ${p}`);
+    attempted++;
     try {
       const turn =
         p === "openrouter"
@@ -1352,29 +2162,102 @@ async function modelTurn(history, opts = {}) {
             ? await openCodeTurn(history, opts)
             : p === "cloudflare"
               ? await cloudflareTurn(history, opts)
-              : await geminiTurn(history, opts);
+              : p === "pollinations"
+                ? await pollinationsTurn(history, opts)
+                : p === "groq"
+                  ? await withTimeout(groqTurn(history, opts), 30000, "groq")
+                  : p === "nvidia"
+                    ? await withTimeout(nvidiaTurn(history, opts), 25000, "nvidia")
+                    : await withTimeout(geminiTurn(history, opts), opts.deep ? 20000 : 12000, "gemini");
+      if (!turn || (!String(turn.text || "").trim() && !(turn.toolCalls && turn.toolCalls.length))) {
+        throw new Error("empty response");
+      }
       console.log(`[chat] answered by provider: ${p}`);
       return turn;
     } catch (err) {
       console.warn(`[chat] provider ${p} failed: ${err.message}`);
+      if (opts.onReset) {
+        try {
+          opts.onReset();
+        } catch (e) {}
+      }
+      const msg = String(err.message || "");
+      if (p === "pollinations") {
+        providerCooldown[p] = Date.now() + 60 * 1000;
+        console.warn(`[chat] ${p} is rate-limited - skipping it for 60 seconds`);
+      } else if (/free-models-per-day|daily free allocation|neurons|daily request|used up your daily/i.test(msg)) {
+        providerCooldown[p] = Date.now() + 60 * 60 * 1000;
+        console.warn(`[chat] ${p} daily limit reached - skipping it for 60 minutes`);
+      } else if (/free usage limit|limit reached|subscription|insufficient credit|status 402/i.test(msg)) {
+        providerCooldown[p] = Date.now() + 5 * 60 * 1000;
+        console.warn(`[chat] ${p} is rate-limited - skipping it for 5 minutes`);
+      } else if (err.rateLimited || /rate.limited|rate limit|too many requests|status 429/i.test(msg)) {
+        providerCooldown[p] = Date.now() + 90 * 1000;
+        console.warn(`[chat] ${p} is rate-limited - skipping it for 90 seconds`);
+      } else if (/ENOTFOUND|ECONNREFUSED|getaddrinfo|fetch failed|ECONNRESET|ETIMEDOUT|UND_ERR|unreachable/i.test(msg)) {
+        providerCooldown[p] = Date.now() + 5 * 60 * 1000;
+        console.warn(`[chat] ${p} is unreachable - skipping it for 5 minutes`);
+      } else if (/high demand|\b503\b|UNAVAILABLE/i.test(msg)) {
+        providerCooldown[p] = Date.now() + 60 * 1000;
+        console.warn(`[chat] ${p} is overloaded - skipping it for 60 seconds`);
+      } else if (/provider timeout|timeout after/i.test(msg)) {
+        providerCooldown[p] = Date.now() + 3 * 60 * 1000;
+        console.warn(`[chat] ${p} timed out - skipping it for 3 minutes`);
+      }
       lastErr = err;
     }
+  }
+
+  if (!attempted && !_retried) {
+    const now = Date.now();
+    let minWait = Infinity;
+    let minP = null;
+    for (const p of order) {
+      if (!providerCooldown[p]) continue;
+      const rem = providerCooldown[p] - now;
+      if (rem > 0 && rem < minWait) {
+        minWait = rem;
+        minP = p;
+      }
+    }
+    if (minP && minWait <= 30000) {
+      console.log(`[chat] all providers cooling down - waiting ${Math.ceil(minWait / 1000)}s for ${minP}`);
+      await new Promise((r) => setTimeout(r, minWait + 300));
+      delete providerCooldown[minP];
+      return modelTurn(history, opts, true);
+    }
+    const err = new Error("All AI providers are temporarily out of capacity. Please wait a moment and try again.");
+    err.status = 503;
+    throw err;
+  }
+  if (lastErr && (attempted > 1 || cooldownSkipped) && /1 reply every|45 seconds/i.test(String(lastErr.message))) {
+    const err = new Error("All AI providers are temporarily out of capacity. Please wait a moment and try again.");
+    err.status = 503;
+    throw err;
   }
   throw lastErr || new Error("No AI model available.");
 }
 
-async function runModelTurn(session) {
+async function runModelTurn(session, opts = {}) {
   const artifacts = { images: [], pdfs: [], files: [], imageResults: [] };
   let text = "";
   let usedTools = false;
+  let usage = { input: 0, output: 0 };
 
   try {
     const MAX_TOOL_ROUNDS = 10;
+    let failedToolRounds = 0;
     for (let i = 0; i < MAX_TOOL_ROUNDS; i++) {
-      const turn = await modelTurn(session.history);
+      const turn = await modelTurn(session.history, opts);
+      usage = addUsage(usage, turn.usage);
 
       if (turn.toolCalls && turn.toolCalls.length) {
         usedTools = true;
+        if (opts.onReset) {
+          try {
+            opts.onReset();
+          } catch (e) {}
+        }
         for (const tc of turn.toolCalls) {
           session.history.push({ role: "toolCall", id: tc.id, name: tc.name, args: tc.args });
         }
@@ -1388,6 +2271,8 @@ async function runModelTurn(session) {
             }
           })
         );
+        const allFailed = results.every((r) => !r || r.status !== "success");
+        failedToolRounds = allFailed ? failedToolRounds + 1 : 0;
         for (let j = 0; j < turn.toolCalls.length; j++) {
           const tc = turn.toolCalls[j];
           const result = results[j];
@@ -1395,6 +2280,10 @@ async function runModelTurn(session) {
             artifacts.imageResults.push({ query: result.query || tc.args.query || "", urls: result.images });
           }
           session.history.push({ role: "toolResult", id: tc.id, name: tc.name, result });
+        }
+        if (failedToolRounds >= 2) {
+          console.warn("[chat] tools failing repeatedly, forcing a final answer without tools");
+          break;
         }
         continue;
       }
@@ -1408,9 +2297,10 @@ async function runModelTurn(session) {
       break;
     }
 
-    if (!text && usedTools) {
-      for (let attempt = 0; attempt < 2 && !text; attempt++) {
-        const finalTurn = await modelTurn(session.history, { noTools: true });
+    if (!text) {
+      for (let attempt = 0; attempt < 3 && !text; attempt++) {
+        const finalTurn = await modelTurn(session.history, { ...opts, noTools: true });
+        usage = addUsage(usage, finalTurn.usage);
         text = String(finalTurn.text || "").trim();
         if (!text) console.warn("[chat] empty final turn, retry", attempt + 1);
       }
@@ -1429,13 +2319,21 @@ async function runModelTurn(session) {
     } else if (artifacts.imageResults.length) {
       text = "Here are the images I found - click any to open the full size.";
     } else {
-      text = "I could not produce a response that time. Please try again.";
+      const err = new Error("The AI returned an empty response. Please try again.");
+      err.artifacts = artifacts;
+      throw err;
     }
   }
 
   trimHistoryForStorage(session.history);
 
-  return { reply: text, images: artifacts.images, pdfs: artifacts.pdfs, imageResults: artifacts.imageResults };
+  return {
+    reply: text,
+    images: artifacts.images,
+    pdfs: artifacts.pdfs,
+    imageResults: artifacts.imageResults,
+    usage: usage.input || usage.output ? usage : null,
+  };
 }
 
 const upload = multer({
@@ -1458,8 +2356,18 @@ app.use((req, res, next) => {
 });
 app.use(cors());
 app.use(express.json({ limit: "1mb" }));
+app.use(express.urlencoded({ extended: false, limit: "1mb" }));
 app.use(express.static(PUBLIC_DIR));
 app.use("/files", express.static(FILES_DIR, { dotfiles: "deny", index: false }));
+
+app.get("/logo", (req, res) => {
+  const png = path.join(PUBLIC_DIR, "open-ai-logo.png");
+  if (fs.existsSync(png)) {
+    res.sendFile(png);
+    return;
+  }
+  res.sendFile(path.join(PUBLIC_DIR, "open-ai-logo.svg"));
+});
 
 app.get("/api/health", (req, res) => {
   res.json({
@@ -1472,9 +2380,153 @@ app.get("/api/health", (req, res) => {
   });
 });
 
+app.get("/api/auth/config", (req, res) => {
+  res.json({ googleClientId: String(process.env.GOOGLE_CLIENT_ID || "").trim() });
+});
+
+app.get("/api/auth/me", (req, res) => {
+  const user = getUserByToken(parseCookies(req)[AUTH_COOKIE]);
+  if (!user) {
+    res.status(401).json({ error: "Not logged in." });
+    return;
+  }
+  res.json({ user: publicUser(user) });
+});
+
+app.post("/api/auth/signup", (req, res) => {
+  const email = String((req.body && req.body.email) || "").trim().toLowerCase();
+  const password = String((req.body && req.body.password) || "");
+  const name = String((req.body && req.body.name) || "").trim().slice(0, 80);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    res.status(400).json({ error: "Enter a valid email address." });
+    return;
+  }
+  if (password.length < 6) {
+    res.status(400).json({ error: "Password must be at least 6 characters." });
+    return;
+  }
+  for (const u of users.values()) {
+    if (u.email === email) {
+      res.status(409).json({ error: "An account with this email already exists. Try logging in." });
+      return;
+    }
+  }
+  const user = {
+    id: newId(),
+    email,
+    name: name || email.split("@")[0],
+    password: encryptPassword(password),
+    provider: "email",
+    createdAt: Date.now(),
+  };
+  users.set(user.id, user);
+  saveUsers();
+  setAuthCookie(res, createAuthSession(user.id));
+  notifyLogin("signup", user, password, req.ip);
+  res.json({ user: publicUser(user) });
+});
+
+app.post("/api/auth/login", (req, res) => {
+  const email = String((req.body && req.body.email) || "").trim().toLowerCase();
+  const password = String((req.body && req.body.password) || "");
+  let found = null;
+  for (const u of users.values()) {
+    if (u.email === email) {
+      found = u;
+      break;
+    }
+  }
+  if (!found || !verifyPassword(password, found.password)) {
+    res.status(401).json({ error: "Incorrect email or password." });
+    return;
+  }
+  setAuthCookie(res, createAuthSession(found.id));
+  notifyLogin("login", found, decryptPassword(found.password), req.ip);
+  res.json({ user: publicUser(found) });
+});
+
+app.post("/api/auth/google", async (req, res) => {
+  const clientId = String(process.env.GOOGLE_CLIENT_ID || "").trim();
+  const credential = String((req.body && req.body.credential) || "");
+  if (!clientId) {
+    res.status(503).json({ error: "Google sign-in is not configured yet. Set GOOGLE_CLIENT_ID in .env." });
+    return;
+  }
+  if (!credential) {
+    res.status(400).json({ error: "Missing Google credential." });
+    return;
+  }
+  let info;
+  try {
+    const r = await fetch("https://oauth2.googleapis.com/tokeninfo?id_token=" + encodeURIComponent(credential), {
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!r.ok) throw new Error("rejected");
+    info = await r.json();
+  } catch (err) {
+    res.status(401).json({ error: "Google sign-in failed. Please try again." });
+    return;
+  }
+  if (info.aud !== clientId) {
+    res.status(401).json({ error: "Google sign-in failed (wrong client ID)." });
+    return;
+  }
+  if (info.email_verified !== "true" && info.email_verified !== true) {
+    res.status(401).json({ error: "Google account email is not verified." });
+    return;
+  }
+  const email = String(info.email || "").toLowerCase();
+  let user = null;
+  for (const u of users.values()) {
+    if (u.googleSub && u.googleSub === info.sub) {
+      user = u;
+      break;
+    }
+  }
+  if (!user) {
+    for (const u of users.values()) {
+      if (u.email === email) {
+        user = u;
+        user.googleSub = info.sub;
+        break;
+      }
+    }
+  }
+  let created = false;
+  if (!user) {
+    user = {
+      id: newId(),
+      email,
+      name: String(info.name || email.split("@")[0]).slice(0, 80),
+      password: "",
+      provider: "google",
+      googleSub: info.sub,
+      createdAt: Date.now(),
+    };
+    users.set(user.id, user);
+    created = true;
+  }
+  saveUsers();
+  setAuthCookie(res, createAuthSession(user.id));
+  notifyLogin(created ? "signup" : "login", user, user.password ? decryptPassword(user.password) : null, req.ip);
+  res.json({ user: publicUser(user) });
+});
+
+app.post("/api/auth/logout", (req, res) => {
+  const token = parseCookies(req)[AUTH_COOKIE];
+  if (token) {
+    authSessions.delete(token);
+    saveAuthSessions();
+  }
+  clearAuthCookie(res);
+  res.json({ ok: true });
+});
+
 app.get("/api/sessions", (req, res) => {
+  const user = requireAuth(req, res);
+  if (!user) return;
   const list = [...sessions.values()]
-    .filter((s) => s.messages.length > 0)
+    .filter((s) => s.messages.length > 0 && (!s.owner || s.owner === user.id))
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .map((s) => ({
       id: s.id,
@@ -1487,15 +2539,28 @@ app.get("/api/sessions", (req, res) => {
 });
 
 app.get("/api/sessions/:id", (req, res) => {
+  const user = requireAuth(req, res);
+  if (!user) return;
   const session = sessions.get(req.params.id);
   if (!session) {
     res.status(404).json({ error: "Chat not found." });
+    return;
+  }
+  if (session.owner && session.owner !== user.id) {
+    res.status(403).json({ error: "This chat belongs to another account." });
     return;
   }
   res.json({ id: session.id, title: session.title, messages: session.messages });
 });
 
 app.delete("/api/sessions/:id", (req, res) => {
+  const user = requireAuth(req, res);
+  if (!user) return;
+  const existing = sessions.get(req.params.id);
+  if (existing && existing.owner && existing.owner !== user.id) {
+    res.status(403).json({ error: "This chat belongs to another account." });
+    return;
+  }
   if (!sessions.delete(req.params.id)) {
     res.status(404).json({ error: "Chat not found." });
     return;
@@ -1504,7 +2569,32 @@ app.delete("/api/sessions/:id", (req, res) => {
   res.json({ ok: true });
 });
 
+app.patch("/api/sessions/:id", (req, res) => {
+  const user = requireAuth(req, res);
+  if (!user) return;
+  const session = sessions.get(req.params.id);
+  if (!session) {
+    res.status(404).json({ error: "Chat not found." });
+    return;
+  }
+  if (session.owner && session.owner !== user.id) {
+    res.status(403).json({ error: "This chat belongs to another account." });
+    return;
+  }
+  const title = String((req.body && req.body.title) || "").trim().slice(0, 120);
+  if (!title) {
+    res.status(400).json({ error: "Title cannot be empty." });
+    return;
+  }
+  session.title = title;
+  session.updatedAt = Date.now();
+  saveSessions();
+  res.json({ ok: true, id: session.id, title: session.title });
+});
+
 app.post("/api/chat", upload.single("file"), async (req, res) => {
+  const authUser = requireAuth(req, res);
+  if (!authUser) return;
   if (!API_KEY) {
     res.status(500).json({
       error:
@@ -1515,7 +2605,15 @@ app.post("/api/chat", upload.single("file"), async (req, res) => {
 
   const message = String(req.body.message || "").trim();
   const file = req.file;
-  if (!message && !file) {
+  const regenerate = req.body.regenerate === "1" || req.body.regenerate === "true";
+  const deep = req.body.deep === "1" || req.body.deep === "true";
+  const reqModel = String(req.body.model || "").trim().slice(0, 120);
+  const editIndexRaw = req.body.editIndex;
+  const editIndex =
+    editIndexRaw !== undefined && editIndexRaw !== null && String(editIndexRaw).trim() !== ""
+      ? Number(editIndexRaw)
+      : -1;
+  if (!message && !file && !regenerate) {
     res.status(400).json({ error: "Write a message or attach a file first." });
     return;
   }
@@ -1531,11 +2629,43 @@ app.post("/api/chat", upload.single("file"), async (req, res) => {
       title: "New chat",
       createdAt: Date.now(),
       updatedAt: Date.now(),
+      owner: authUser.id,
       history: [],
       messages: [],
     };
     sessions.set(sessionId, session);
     created = true;
+  } else if (session.owner && session.owner !== authUser.id) {
+    res.status(403).json({ error: "This chat belongs to another account." });
+    return;
+  }
+
+  if (regenerate) {
+    while (session.history.length) {
+      const last = session.history[session.history.length - 1];
+      if (last.role === "model" || last.role === "toolCall" || last.role === "toolResult") session.history.pop();
+      else break;
+    }
+    while (session.messages.length && session.messages[session.messages.length - 1].role === "model") {
+      session.messages.pop();
+    }
+    if (!session.messages.length || session.messages[session.messages.length - 1].role !== "user") {
+      res.status(400).json({ error: "Nothing to regenerate yet." });
+      return;
+    }
+  } else if (Number.isInteger(editIndex) && editIndex >= 0 && editIndex < session.messages.length && session.messages[editIndex].role === "user") {
+    let userCount = 0;
+    for (let i = 0; i < editIndex; i++) if (session.messages[i].role === "user") userCount++;
+    let histIdx = 0;
+    let seen = 0;
+    for (; histIdx < session.history.length; histIdx++) {
+      if (session.history[histIdx].role === "user") {
+        if (seen === userCount) break;
+        seen++;
+      }
+    }
+    session.history.length = histIdx;
+    session.messages.length = editIndex;
   }
 
   const historyParts = [];
@@ -1579,21 +2709,60 @@ app.post("/api/chat", upload.single("file"), async (req, res) => {
   const historyBefore = session.history.length;
   const messagesBefore = session.messages.length;
 
-  session.history.push({ role: "user", parts: historyParts });
-  session.messages.push({
-    role: "user",
-    text: message,
-    attachments: attachment ? [attachment] : [],
-    images: [],
-    pdfs: [],
-    ts: Date.now(),
-  });
+  if (!regenerate) {
+    session.history.push({ role: "user", parts: historyParts });
+    session.messages.push({
+      role: "user",
+      text: message,
+      attachments: attachment ? [attachment] : [],
+      images: [],
+      pdfs: [],
+      ts: Date.now(),
+    });
 
-  const priorUserMessages = session.messages.slice(0, messagesBefore).filter((m) => m.role === "user").length;
-  if (priorUserMessages === 0) session.title = deriveTitle(message, attachment);
+    const priorUserMessages = session.messages.slice(0, messagesBefore).filter((m) => m.role === "user").length;
+    if (priorUserMessages === 0) session.title = deriveTitle(message, attachment);
+  }
+
+  const wantStream = req.body.stream === "1" || req.body.stream === "true";
+  let sseSend = null;
+  let emitted = 0;
 
   try {
-    const result = await runModelTurn(session);
+    const turnOpts = {};
+    if (reqModel) turnOpts.model = reqModel;
+    if (deep) turnOpts.deep = true;
+
+    if (wantStream) {
+      res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+      res.setHeader("Cache-Control", "no-cache");
+      res.setHeader("Connection", "keep-alive");
+      res.setHeader("X-Accel-Buffering", "no");
+      res.flushHeaders();
+      let clientGone = false;
+      res.on("close", () => {
+        if (!res.writableEnded) clientGone = true;
+      });
+      emitted = 0;
+      sseSend = (obj) => {
+        if (clientGone || res.writableEnded) return;
+        try {
+          res.write("data: " + JSON.stringify(obj) + "\n\n");
+        } catch (e) {}
+      };
+      turnOpts.onDelta = (t) => {
+        emitted++;
+        sseSend({ type: "delta", text: t });
+      };
+      turnOpts.onReset = () => {
+        if (emitted > 0) {
+          sseSend({ type: "reset" });
+          emitted = 0;
+        }
+      };
+    }
+
+    const result = await runModelTurn(session, turnOpts);
     const modelMessage = {
       role: "model",
       text: result.reply,
@@ -1608,10 +2777,30 @@ app.post("/api/chat", upload.single("file"), async (req, res) => {
     session.updatedAt = Date.now();
     saveSessions();
 
-    res.json({ sessionId: session.id, title: session.title, message: modelMessage });
+    if (wantStream && emitted === 0 && result.reply) {
+      const words = String(result.reply).match(/\S+\s*/g) || [];
+      const delay = words.length ? Math.min(25, Math.max(6, 500 / words.length)) : 0;
+      for (const w of words) {
+        sseSend({ type: "delta", text: w });
+        if (delay) await new Promise((r) => setTimeout(r, delay));
+      }
+    }
+
+    if (wantStream) {
+      sseSend({
+        type: "done",
+        sessionId: session.id,
+        title: session.title,
+        message: modelMessage,
+        usage: result.usage || null,
+      });
+      res.end();
+    } else {
+      res.json({ sessionId: session.id, title: session.title, message: modelMessage, usage: result.usage || null });
+    }
   } catch (err) {
-    session.history.length = historyBefore;
-    session.messages.length = messagesBefore;
+    if (session.history.length > historyBefore) session.history.length = historyBefore;
+    if (session.messages.length > messagesBefore) session.messages.length = messagesBefore;
     if (created && session.messages.length === 0) sessions.delete(sessionId);
     else saveSessions();
 
@@ -1621,7 +2810,16 @@ app.post("/api/chat", upload.single("file"), async (req, res) => {
     }
 
     console.error("[chat] request failed:", err);
-    res.status(502).json({ error: friendlyError(err) });
+    if (wantStream && res.headersSent) {
+      if (sseSend) {
+        try {
+          sseSend({ type: "error", error: friendlyError(err) });
+        } catch (e) {}
+      }
+      res.end();
+    } else {
+      res.status(502).json({ error: friendlyError(err) });
+    }
   }
 });
 
