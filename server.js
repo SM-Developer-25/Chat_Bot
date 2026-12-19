@@ -7,6 +7,7 @@ const cors = require("cors");
 const multer = require("multer");
 const path = require("path");
 const fs = require("fs");
+const os = require("os");
 const crypto = require("crypto");
 const PDFDocument = require("pdfkit");
 const { PDFParse } = require("pdf-parse");
@@ -95,9 +96,9 @@ const RATIO_DIMS = {
 };
 
 const PUBLIC_DIR = path.join(__dirname, "public");
-const FILES_DIR = path.join(__dirname, "generated");
+const FILES_DIR = process.env.VERCEL ? path.join(os.tmpdir(), "openai-files") : path.join(__dirname, "generated");
 const UPLOADS_DIR = path.join(FILES_DIR, "uploads");
-const DATA_DIR = path.join(__dirname, "data");
+const DATA_DIR = process.env.VERCEL ? path.join(os.tmpdir(), "openai-data") : path.join(__dirname, "data");
 const SESSIONS_FILE = path.join(DATA_DIR, "sessions.json");
 
 for (const dir of [PUBLIC_DIR, FILES_DIR, UPLOADS_DIR, DATA_DIR]) {
@@ -2868,4 +2869,8 @@ if (require.main === module) {
   startServer();
 }
 
-module.exports = { app, startServer, createPdf, saveSessions };
+module.exports = app;
+module.exports.app = app;
+module.exports.startServer = startServer;
+module.exports.createPdf = createPdf;
+module.exports.saveSessions = saveSessions;

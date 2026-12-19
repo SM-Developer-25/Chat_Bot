@@ -6,3 +6,4 @@ server.log
 server.err.log
 npm-debug.log*
 public/shiyam/
+.vercel/
