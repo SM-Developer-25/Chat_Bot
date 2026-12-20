@@ -2488,6 +2488,7 @@ async function runModelTurn(session, opts = {}) {
               return await executeTool(tc, artifacts);
             } catch (err) {
               const msg = String((err && err.message) || err || "The tool failed.");
+              console.warn("[chat] tool failed", tc.name, "-", msg.slice(0, 200));
               return { status: "error", error: msg.length > 300 ? msg.slice(0, 300) + "…" : msg };
             }
           })
