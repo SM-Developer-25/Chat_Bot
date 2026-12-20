@@ -2043,27 +2043,7 @@ async function searchImages(query) {
   return { status: "success", query: q, images: urls, count: urls.length };
 }
 
-async function searchWebDuckDuckGo(q) {
-  const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`;
-  let res;
-  try {
-    res = await fetch(url, {
-      headers: {
-        "User-Agent": BROWSER_UA,
-        Accept: "text/html,application/xhtml+xml",
-        "Accept-Language": "en-US,en;q=0.9",
-      },
-      signal: AbortSignal.timeout(8000),
-    });
-  } catch (err) {
-    if (err.name === "TimeoutError" || err.name === "AbortError") {
-      throw new Error("The web search timed out. Please try again.");
-    }
-    throw new Error("Could not reach the search engine. Check your internet connection and try again.");
-  }
-  if (!res.ok) throw new Error(`Search failed with status ${res.status}.`);
-  const html = await res.text();
-
+function parseDuckDuckGoHtml(html) {
   const results = [];
   const parts = html.split(/class="result__a"/).slice(1);
   for (const part of parts.slice(0, 8)) {
@@ -2082,6 +2062,53 @@ async function searchWebDuckDuckGo(q) {
     if (title && link && /^https?:\/\//.test(link)) results.push({ title, url: link, snippet });
   }
   return results;
+}
+
+async function searchWebDuckDuckGo(q) {
+  const headers = {
+    "User-Agent": BROWSER_UA,
+    Accept: "text/html,application/xhtml+xml",
+    "Accept-Language": "en-US,en;q=0.9",
+  };
+  let lastErr = null;
+
+  // Attempt 1: GET
+  try {
+    const res = await fetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`, {
+      headers,
+      signal: AbortSignal.timeout(8000),
+    });
+    if (res.ok) {
+      const results = parseDuckDuckGoHtml(await res.text());
+      if (results.length) return results;
+      lastErr = new Error("get: no results");
+    } else {
+      lastErr = new Error("get: status " + res.status);
+    }
+  } catch (err) {
+    lastErr = err;
+  }
+
+  // Attempt 2: POST (works when GET is challenged)
+  try {
+    const res = await fetch("https://html.duckduckgo.com/html/", {
+      method: "POST",
+      headers: { ...headers, "Content-Type": "application/x-www-form-urlencoded", Referer: "https://duckduckgo.com/" },
+      body: `q=${encodeURIComponent(q)}`,
+      signal: AbortSignal.timeout(8000),
+    });
+    if (res.ok) {
+      const results = parseDuckDuckGoHtml(await res.text());
+      if (results.length) return results;
+      lastErr = new Error("post: no results");
+    } else {
+      lastErr = new Error("post: status " + res.status);
+    }
+  } catch (err) {
+    lastErr = err;
+  }
+
+  throw lastErr || new Error("duckduckgo failed");
 }
 
 async function searchWeb(query) {
@@ -2177,7 +2204,8 @@ async function fetchPage(rawUrl) {
       });
     } catch (err) {
       if (err.name === "TimeoutError" || err.name === "AbortError") {
-        throw new Error("The page took too long to load. It may be down or blocking automated access.");
+        lastErr = new Error("The page took too long to load. It may be down or blocking automated access.");
+        break;
       }
       lastErr = new Error("Could not reach that URL. Check the link and try again.");
       continue;
@@ -2189,7 +2217,27 @@ async function fetchPage(rawUrl) {
     }
     break;
   }
-  if (!res) throw lastErr || new Error("Page fetch failed.");
+
+  if (!res) {
+    // Fallback: jina.ai reader proxy (works when the origin blocks our IP)
+    try {
+      console.log("[fetch] trying jina proxy for " + parsed.hostname);
+      const jr = await fetch("https://r.jina.ai/" + parsed.href, {
+        headers: { "User-Agent": BROWSER_UA },
+        signal: AbortSignal.timeout(20000),
+      });
+      if (jr.ok) {
+        const text = (await jr.text()).replace(/\r/g, "").slice(0, 8000).trim();
+        if (text) {
+          console.log("[fetch] jina proxy ok chars=" + text.length);
+          return { status: "success", url: parsed.href, title: "", text, chars: text.length };
+        }
+      }
+    } catch (e) {
+      console.log("[fetch] jina proxy failed: " + String(e.message).slice(0, 120));
+    }
+    throw lastErr || new Error("Page fetch failed.");
+  }
   if (!res.ok) throw new Error(`Page fetch failed with status ${res.status}.`);
 
   const contentType = (res.headers.get("content-type") || "").toLowerCase();
