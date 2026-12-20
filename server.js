@@ -940,7 +940,7 @@ async function nvidiaTurn(history, opts = {}) {
 }
 
 const NO_TOOLS_MODE_NOTE =
-  "\n\nMODE NOTE - this chat has no tool access right now: never claim you searched the web, fetched pages, generated images, or created PDFs in this reply. Static Markdown image links from the rules above still apply. If earlier messages in this conversation already contain web search results, answer from those results and cite their URLs. If they do not, for time-sensitive questions (politics, elections, who currently holds office, news, prices, scores, dates of recent events) do NOT state anything from memory - reply only that you cannot verify current information right now and suggest the user try again shortly.";
+  "\n\nMODE NOTE - this chat has no tool access right now. If earlier messages in this conversation already contain web search results, answer from those results and cite their URLs - do not repeat the searches. If there are no search results in this conversation: never claim you searched the web, and for time-sensitive questions (politics, elections, who currently holds office, news, prices, scores, dates of recent events) do NOT state anything from memory - reply only that you cannot verify current information right now and suggest the user try again shortly. For non-time-sensitive questions answer normally from your knowledge. Static Markdown image links from the rules above still apply.";
 
 function flattenForPollinations(messages) {
   const out = [];
@@ -2180,15 +2180,19 @@ async function modelTurn(history, opts = {}, _retried = false) {
   let lastErr = null;
   let attempted = 0;
   let cooldownSkipped = false;
-  for (const p of order) {
-    if (p === "openrouter" && !OPENROUTER_KEY) continue;
-    if (p === "opencode" && !OPENCODE_KEY) continue;
-    if (p === "cloudflare" && !CLOUDFLARE_READY) continue;
-    if (p === "gemini" && !GEMINI_KEY) continue;
-    if (p === "groq" && !GROQ_KEY) continue;
-    if (p === "nvidia" && !NVIDIA_KEYS.length) continue;
+  const emptyRetried = {};
+  let pi = 0;
+  while (pi < order.length) {
+    const p = order[pi];
+    if (p === "openrouter" && !OPENROUTER_KEY) { pi++; continue; }
+    if (p === "opencode" && !OPENCODE_KEY) { pi++; continue; }
+    if (p === "cloudflare" && !CLOUDFLARE_READY) { pi++; continue; }
+    if (p === "gemini" && !GEMINI_KEY) { pi++; continue; }
+    if (p === "groq" && !GROQ_KEY) { pi++; continue; }
+    if (p === "nvidia" && !NVIDIA_KEYS.length) { pi++; continue; }
     if (providerCooldown[p] && Date.now() < providerCooldown[p]) {
       if (p !== "pollinations") cooldownSkipped = true;
+      pi++;
       continue;
     }
     console.log(`[chat] trying provider ${p}`);
@@ -2221,6 +2225,11 @@ async function modelTurn(history, opts = {}, _retried = false) {
         } catch (e) {}
       }
       const msg = String(err.message || "");
+      if (msg === "empty response" && !emptyRetried[p]) {
+        emptyRetried[p] = true;
+        console.warn(`[chat] ${p} returned an empty response - retrying ${p} once`);
+        continue;
+      }
       if (p === "pollinations") {
         providerCooldown[p] = Date.now() + 60 * 1000;
         console.warn(`[chat] ${p} is rate-limited - skipping it for 60 seconds`);
@@ -2244,6 +2253,7 @@ async function modelTurn(history, opts = {}, _retried = false) {
         console.warn(`[chat] ${p} timed out - skipping it for 3 minutes`);
       }
       lastErr = err;
+      pi++;
     }
   }
 
@@ -2284,7 +2294,7 @@ async function runModelTurn(session, opts = {}) {
   let usage = { input: 0, output: 0 };
 
   try {
-    const MAX_TOOL_ROUNDS = 6;
+    const MAX_TOOL_ROUNDS = 8;
     const deadline = Date.now() + (opts.deep ? 52000 : 42000);
     let failedToolRounds = 0;
     for (let i = 0; i < MAX_TOOL_ROUNDS; i++) {
