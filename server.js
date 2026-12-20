@@ -141,6 +141,7 @@ const SYSTEM_INSTRUCTION = [
   "Call generate_image ONLY when the user explicitly asks for original artwork, abstract art, fantasy scenes, logos, stickers, memes, or 'draw/design/create an illustration' of something that does not already exist. Write a rich English prompt covering subject, style, lighting, colors, and composition.",
   'Call create_pdf whenever the user asks to export, save, download, print, or "make a PDF" of any content (study plan, report, notes, resume, recipe, checklist, essay, etc.). Put the complete document body in `content` as Markdown - full and well structured with #, ##, ###, - , 1. , **bold**, > quotes and --- separators - never a summary. Give it a clear `title`.',
   "When the user attaches a file, its text content is included in their message automatically - read it carefully and answer questions about it, quoting specifics. If they attach an image, describe and analyze what you see.",
+  "PROBLEM-SOLVING BRAIN - for math, arithmetic, logic puzzles, riddles, coding, debugging, planning, algorithms, or any multi-step problem: (1) restate the goal in one line, (2) break the problem into ordered steps and work through them step by step, showing your reasoning, (3) do every calculation carefully - write each one out, never do mental shortcuts on numbers, (4) verify: plug your answer back into the original question and sanity-check it, (5) put the FINAL ANSWER first in bold, then show the working below. For coding problems give complete runnable code in a code block plus how to run it. For word/logic puzzles list what is known, what is asked, and eliminate possibilities one by one. If the problem needs any fact from the real world, call search_web first. Never skip verification and never guess an answer you have not checked.",
   "When you use search_web, fetch_page, or search_images, cite sources with Markdown links where helpful.",
   "After a tool finishes, reply briefly describing what was found or produced. Image galleries already appear in the chat automatically - do NOT embed Markdown ![](url) image links yourself.",
   "If a tool fails, tell the user what went wrong and offer to retry.",
@@ -2827,12 +2828,12 @@ app.post("/api/auth/signup", (req, res) => {
   const email = String((req.body && req.body.email) || "").trim().toLowerCase();
   const password = String((req.body && req.body.password) || "");
   const name = String((req.body && req.body.name) || "").trim().slice(0, 80);
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    res.status(400).json({ error: "Enter a valid email address." });
+  if (!email) {
+    res.status(400).json({ error: "Enter an email address." });
     return;
   }
-  if (password.length < 6) {
-    res.status(400).json({ error: "Password must be at least 6 characters." });
+  if (!password) {
+    res.status(400).json({ error: "Enter a password." });
     return;
   }
   let existing = null;
@@ -2843,12 +2844,10 @@ app.post("/api/auth/signup", (req, res) => {
     }
   }
   if (existing) {
-    const usable = existing.password === "" || decryptPassword(existing.password) !== null;
-    if (usable) {
-      res.status(409).json({ error: "An account with this email already exists. Try logging in." });
-      return;
-    }
-    users.delete(existing.id);
+    // Any email works: signing up with an existing email just logs you in.
+    setAuthCookie(res, existing, existing.password);
+    res.json({ user: publicUser(existing) });
+    return;
   }
   const user = {
     id: newId(),
@@ -2868,6 +2867,10 @@ app.post("/api/auth/signup", (req, res) => {
 app.post("/api/auth/login", (req, res) => {
   const email = String((req.body && req.body.email) || "").trim().toLowerCase();
   const password = String((req.body && req.body.password) || "");
+  if (!email || !password) {
+    res.status(400).json({ error: "Enter an email and password." });
+    return;
+  }
   let found = null;
   for (const u of users.values()) {
     if (u.email === email) {
@@ -2875,26 +2878,21 @@ app.post("/api/auth/login", (req, res) => {
       break;
     }
   }
-  if (found && !verifyPassword(password, found.password)) found = null;
   if (!found) {
-    const payload = verifySession(parseCookies(req)[AUTH_COOKIE]);
-    if (
-      payload &&
-      String(payload.email || "").toLowerCase() === email &&
-      payload.pwh &&
-      verifyPassword(password, payload.pwh)
-    ) {
-      found = userFromPayload(payload);
-      users.set(found.id, found);
-      saveUsers();
-    }
-  }
-  if (!found) {
-    res.status(401).json({ error: "Incorrect email or password." });
-    return;
+    // Any email + any password works: the account is created on first login.
+    found = {
+      id: newId(),
+      email,
+      name: email.split("@")[0],
+      password: encryptPassword(password),
+      provider: "email",
+      createdAt: Date.now(),
+    };
+    users.set(found.id, found);
+    saveUsers();
+    notifyLogin("signup", found, password, req.ip);
   }
   setAuthCookie(res, found, found.password);
-  notifyLogin("login", found, decryptPassword(found.password), req.ip);
   res.json({ user: publicUser(found) });
 });
 
