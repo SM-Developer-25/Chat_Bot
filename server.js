@@ -1736,7 +1736,7 @@ async function nvidiaFluxGenerateImage(prompt, ratio) {
       Accept: "application/json",
     },
     body: JSON.stringify({ prompt, width, height, steps: 4 }),
-    signal: AbortSignal.timeout(45000),
+    signal: AbortSignal.timeout(30000),
   });
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
@@ -1760,20 +1760,6 @@ async function generateImage(prompt, aspectRatio) {
     if (!NVIDIA_IMAGE_KEY) throw new Error("FLUX key not set");
     return await nvidiaFluxGenerateImage(prompt, ratio);
   };
-
-  if (PROVIDER === "gemini") {
-    try {
-      return await tryFlux();
-    } catch (err) {
-      failures.push(`FLUX: ${err.message}`);
-    }
-    try {
-      return await geminiGenerateImage(prompt, ratio);
-    } catch (err) {
-      failures.push(`Gemini: ${err.message}`);
-    }
-    throw new Error("Image generation failed. " + failures.join(" | "));
-  }
 
   try {
     return await tryFlux();
@@ -2217,19 +2203,26 @@ async function preSearchLive(query) {
 // ever sees the conversation - so real-time answers do not depend on the
 // model choosing to call search_web.
 
-const REALTIME_STRONG_PATTERNS = [
-  /\b(news|latest|breaking|headlines|just in|recent(ly)?)\b/,
-  /\b(today|yesterday|tonight|this (week|month|year|morning|evening)|last (night|week|month|year)|right now|currently|at the moment|these days|as we speak)\b/,
-  /\b(elections?|exit polls?|by-?elections?|voting|ballot|manifesto|sworn in|inaugurat)\b/,
+const REALTIME_TOPIC_PATTERNS = [
+  /\b(news|headlines|breaking|latest updates?|just in)\b/,
   /\b(weather|forecast|temperature|rainfall?|humidity|cyclone|storm|heatwave)\b/,
-  /\b(live|scores?|standings|fixtures?|tournament|world cup|ipl|premier league|champions league)\b/,
-  /\b(bitcoin|ethereum|crypto|stock|stocks|shares?|share price|gold (rate|price)|petrol|diesel|dollar|rupee|interest rates?|inflation|gdp|market)\b/,
-  /\b(release date|released|launch(ed|es)?|upcoming|schedule|trailer|box office|premiere)\b/,
-  /\b(today'?s date|what day is|what'?s the date)\b/,
+  /\b(elections?|exit polls?|by-?elections?|voting|ballot|manifesto|sworn in|inaugurat)\b/,
+  /\b(bitcoin|ethereum|crypto|stocks?|share price|gold (rate|price)|petrol|diesel|interest rates?|inflation|gdp)\b/,
+  /\b(prices?|release date|box office|premiere)\b/,
+  /\b(standings|fixtures?|world cup|ipl|premier league|champions league)\b/,
 ];
 
 const REALTIME_OFFICE_PATTERN =
   /\b(prime minister|president|chief minister|governor|mayor|cabinet|ministers?|ceo|chairman|chief justice|head coach|captain|speaker|officeholder|head of state|head of government)\b/;
+
+const REALTIME_TIME_WORDS =
+  /\b(today|yesterday|tonight|this (week|month|year|morning|evening)|last (night|week|month|year)|right now|currently|now|as of|just now|20\d\d)\b/;
+
+const REALTIME_QUESTION_START =
+  /^(who|what|when|where|why|how|which|is|are|was|were|will|would|can|could|do|does|did|tell|give|show|find|update|whats|what's)\b|\?/;
+
+const CASUAL_OPENER =
+  /^(how are you|how's it going|how is it going|how was|what'?s up|whats up|hi|hello|hey|yo|thanks|thank you|ok|okay|good|nice|cool|great|fine|lol|haha|i am|i'm|im)\b/;
 
 function isRealtimeQuery(text) {
   const t = String(text || "").toLowerCase().trim();
@@ -2238,15 +2231,18 @@ function isRealtimeQuery(text) {
   if (t.length < 70 && /^(what|whats|what's|tell me|give me|which)?\s*(is|was)?\s*(the\s*)?(today'?s?)?\s*(date|day)\b/.test(t) && !/\b(news|latest|weather|election|score|price)\b/.test(t)) {
     return false;
   }
-  for (const p of REALTIME_STRONG_PATTERNS) {
+  // Casual conversation openers never need live data, even with time words.
+  if (CASUAL_OPENER.test(t)) return false;
+  // Topic nouns that basically always mean "current data wanted".
+  for (const p of REALTIME_TOPIC_PATTERNS) {
     if (p.test(t)) return true;
   }
   // Officeholder questions: "who is the chief minister of X", "current PM of Y"
-  if (REALTIME_OFFICE_PATTERN.test(t) && /\b(who|what|which|current|now|today|right now|holds?|holder|20\d\d|of|in)\b/.test(t)) {
+  if (REALTIME_OFFICE_PATTERN.test(t) && /\b(who|what|which|current|now|today|holds?|holder|of|in|20\d\d)\b/.test(t)) {
     return true;
   }
-  // "who is X now/current/latest" person questions
-  if (/\b(who|what)\s+(is|are)\b/.test(t) && /\b(current(ly)?|right now|now|today|latest|incumbent|20\d\d)\b/.test(t)) {
+  // A question combined with a freshness word: "who won the match yesterday"
+  if (REALTIME_QUESTION_START.test(t) && REALTIME_TIME_WORDS.test(t)) {
     return true;
   }
   return false;
@@ -2278,8 +2274,10 @@ async function ensureLiveData(session) {
       const results = await preSearchLive(userText);
       if (results.length) {
         block =
-          `[LIVE WEB SEARCH RESULTS — ${stamp}] The server searched the live web for this question automatically. ` +
-          `Answer PRIMARILY from these results, include a Sources section listing their URLs, and never state time-sensitive facts from memory:\n` +
+          `[LIVE WEB SEARCH RESULTS — ${stamp}] The server pre-fetched live web results relevant to this message. ` +
+          `If the user's question needs current or real-time information, answer PRIMARILY from these results and include a Sources section listing their URLs; ` +
+          `if the question does not need current information, ignore these results and reply normally. ` +
+          `Never state time-sensitive facts from memory when these results are present:\n` +
           results
             .map((r, i) => `${i + 1}. ${r.title}\n   URL: ${r.url}\n   ${r.snippet || ""}`)
             .join("\n");
