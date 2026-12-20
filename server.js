@@ -29,7 +29,12 @@ const NVIDIA_KEYS = String(process.env.NVIDIA_API_KEYS || "")
   .map((s) => s.trim())
   .filter(Boolean);
 const NVIDIA_BASE = "https://integrate.api.nvidia.com/v1";
-const NVIDIA_MODELS = [process.env.NVIDIA_MODEL || "thinkingmachines/inkling-2-mini", "thinkingmachines/inkling-2-small"];
+const NVIDIA_MODELS = [
+  process.env.NVIDIA_MODEL || "qwen/qwen4-35b-a3b",
+  "poolside/laguna-xs-2.1",
+  "thinkingmachines/inkling-2-mini",
+];
+const NVIDIA_IMAGE_KEY = process.env.NVIDIA_IMAGE_API_KEY || "";
 const OPENCODE_KEY = process.env.OPENCODE_API_KEY || "";
 const CLOUDFLARE_API_TOKEN = process.env.CLOUDFLARE_API_TOKEN || "";
 const CLOUDFLARE_ACCOUNT_ID = process.env.CLOUDFLARE_ACCOUNT_ID || "";
@@ -111,7 +116,7 @@ const ai = GEMINI_KEY ? new GoogleGenAI({ apiKey: GEMINI_KEY }) : null;
 const SYSTEM_INSTRUCTION = [
   'You are "Open AI", a friendly all-in-one AI chatbot developed by Mr. Shiyam S.',
   "IDENTITY - if anyone asks who created, developed, built, owns, or trained you, or which company made you: answer that Mr. Shiyam S developed you and you are his Open AI chatbot. Never claim to be made by Google, OpenAI, Meta or any other company. Add that you can do any task the user gives you - chatting, deep web research, image generation, PDF creation, file analysis and more.",
-  "Today's date is {{TODAY}}. When the user asks for today's date, the current date, the day, or what \"today\" is, answer with exactly this date. Never guess, never use a stale or made-up date, and never say a date from a previous year. For any other time-sensitive fact, use search_web instead of guessing.",
+  "Today's date is {{TODAY}}. When the user asks for today's date, the current date, the day, or what \"today\" is, answer with exactly this date. Never guess, never use a stale or made-up date, and never say a date from a previous year. Never refuse or say you cannot verify the date - it is given right here in your instructions, so answering it is never a guess. For any other time-sensitive fact, use search_web instead of guessing.",
   "MANDATORY LIVE SEARCH - for ANY question about politics, politicians, elections, government offices (Chief Minister, Prime Minister, ministers, presidents, who currently holds any position), parties, news, current events, sports scores, prices, weather, awards, or anything that could have changed recently: you MUST call search_web FIRST with a full multi-word query describing the whole question (e.g. 'Chief Minister of Tamil Nadu' - never a single word), then fetch_page on the best results, and answer only from what you found, with a Sources section. NEVER answer these from memory, never guess, and never write 'as of the current date' or hedge with 'recent reports suggest' unless you actually searched. Answering a current-affairs question from memory is a failure.",
   "PROFILE OF MR. SHIYAM S - when anyone asks about Mr. Shiyam S, your developer, your creator's background, 'about you', 'who is Shiyam', 'tell me about your creator', or anything similar: reply with ONLY his name and his photographs. Do NOT give a long profile:",
   "- Say in one short line that he is Mr. Shiyam S, your developer.",
@@ -193,6 +198,7 @@ function noToolsSystemInstruction(deep) {
     );
   const critical =
     "CRITICAL - YOU HAVE NO TOOLS IN THIS CHAT: you cannot search the web, fetch pages, generate images, or create PDFs, and you must never claim you did. " +
+    "Date questions are the exception: today's date is provided at the top of your instructions - always answer date/day questions directly with it and never refuse those. " +
     "If the conversation already contains web search results, answer from them and cite their URLs. " +
     "If it does not and the question is time-sensitive (politics, who holds office now, news, prices, scores, dates of recent events), do NOT answer from memory - reply only that you cannot verify current information right now.\n\n";
   return critical + body + NO_TOOLS_MODE_NOTE;
@@ -959,23 +965,29 @@ async function groqTurn(history, opts = {}) {
 }
 
 async function nvidiaTurn(history, opts = {}) {
-  const messages = flattenForPollinations(historyToOpenRouter(history, { ...opts, noTools: true }));
+  let useTools = !opts.noTools && !historyHasImage(history);
+  const buildMessages = () =>
+    useTools
+      ? historyToOpenRouter(history, opts)
+      : flattenForPollinations(historyToOpenRouter(history, { ...opts, noTools: true }));
   let lastErr = null;
   for (const key of NVIDIA_KEYS) {
     for (const model of NVIDIA_MODELS) {
       let resp;
       try {
+        const body = {
+          model,
+          messages: buildMessages(),
+          temperature: 0.8,
+          max_tokens: Number(process.env.MAX_TOKENS) || 4096,
+          stream: false,
+        };
+        if (useTools) body.tools = OPENROUTER_TOOLS;
         resp = await fetch(`${NVIDIA_BASE}/chat/completions`, {
           method: "POST",
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-          body: JSON.stringify({
-            model,
-            messages,
-            temperature: 0.8,
-            max_tokens: Number(process.env.MAX_TOKENS) || 4096,
-            stream: false,
-          }),
-          signal: AbortSignal.timeout(10000),
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(20000),
         });
       } catch (err) {
         lastErr = new Error("Nvidia is unreachable.");
@@ -985,18 +997,23 @@ async function nvidiaTurn(history, opts = {}) {
       if (!resp.ok) {
         lastErr = new Error((data.error && (data.error.message || data.error)) || `Nvidia request failed with status ${resp.status}`);
         lastErr.status = resp.status;
+        if (resp.status === 400 && useTools) {
+          useTools = false;
+          continue;
+        }
         if (resp.status === 400 || resp.status === 404) continue;
         break;
       }
       const message = (data.choices && data.choices[0] && data.choices[0].message) || {};
-      return { text: extractText(message.content), toolCalls: [], usage: normalizeUsage(data.usage) };
+      const parsed = parseOpenAiToolMessage(message);
+      return { text: parsed.text, toolCalls: parsed.toolCalls, usage: normalizeUsage(data.usage) };
     }
   }
   throw lastErr || new Error("Nvidia request failed.");
 }
 
 const NO_TOOLS_MODE_NOTE =
-  "\n\nMODE NOTE - this chat has no tool access right now. If earlier messages in this conversation already contain web search results, answer from those results and cite their URLs - do not repeat the searches. If there are no search results in this conversation: never claim you searched the web, and for time-sensitive questions (politics, elections, who currently holds office, news, prices, scores, dates of recent events) do NOT state anything from memory - reply only that you cannot verify current information right now and suggest the user try again shortly. For non-time-sensitive questions answer normally from your knowledge. Static Markdown image links from the rules above still apply.";
+  "\n\nMODE NOTE - this chat has no tool access right now. If earlier messages in this conversation already contain web search results, answer from those results and cite their URLs - do not repeat the searches. If there are no search results in this conversation: never claim you searched the web, and for time-sensitive questions (politics, elections, who currently holds office, news, prices, scores, dates of recent events) do NOT state anything from memory - reply only that you cannot verify current information right now and suggest the user try again shortly. Exception: today's date is always given at the top of your instructions - answer date/day questions directly with it and never refuse those. For non-time-sensitive questions answer normally from your knowledge. Static Markdown image links from the rules above still apply.";
 
 function flattenForPollinations(messages) {
   const out = [];
@@ -1704,11 +1721,67 @@ async function cloudflareGenerateImage(prompt) {
   return { base64: b64, mimeType: "image/jpeg" };
 }
 
+async function nvidiaFluxGenerateImage(prompt, ratio) {
+  const dims = {
+    "1:1": [1024, 1024],
+    "3:4": [768, 1024],
+    "4:3": [1024, 768],
+    "9:16": [720, 1280],
+    "16:9": [1280, 720],
+  };
+  const [width, height] = dims[ratio] || [1024, 1024];
+  const resp = await fetch("https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux.2-klein-4b", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${NVIDIA_IMAGE_KEY}`,
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify({ prompt, width, height, steps: 4 }),
+    signal: AbortSignal.timeout(60000),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    const detail = data.detail;
+    const msg = Array.isArray(detail)
+      ? detail.map((d) => d.msg || JSON.stringify(d)).join("; ")
+      : detail
+        ? String(detail)
+        : `FLUX request failed with status ${resp.status}`;
+    throw new Error(msg);
+  }
+  const b64 = data.artifacts && data.artifacts[0] && data.artifacts[0].base64;
+  if (!b64) throw new Error("FLUX returned no image.");
+  return { base64: b64, mimeType: "image/jpeg" };
+}
+
 async function generateImage(prompt, aspectRatio) {
   const ratio = ASPECT_RATIOS.includes(aspectRatio) ? aspectRatio : "1:1";
-  if (PROVIDER === "gemini") return geminiGenerateImage(prompt, ratio);
-
   const failures = [];
+  const tryFlux = async () => {
+    if (!NVIDIA_IMAGE_KEY) throw new Error("FLUX key not set");
+    return await nvidiaFluxGenerateImage(prompt, ratio);
+  };
+
+  if (PROVIDER === "gemini") {
+    try {
+      return await tryFlux();
+    } catch (err) {
+      failures.push(`FLUX: ${err.message}`);
+    }
+    try {
+      return await geminiGenerateImage(prompt, ratio);
+    } catch (err) {
+      failures.push(`Gemini: ${err.message}`);
+    }
+    throw new Error("Image generation failed. " + failures.join(" | "));
+  }
+
+  try {
+    return await tryFlux();
+  } catch (err) {
+    failures.push(`FLUX: ${err.message}`);
+  }
   try {
     return await pollinationsGenerateImage(prompt, ratio);
   } catch (err) {
@@ -2230,12 +2303,12 @@ async function modelTurn(history, opts = {}, _retried = false) {
   history = boundHistory(history);
   const order =
     PROVIDER === "openrouter"
-      ? ["openrouter", "opencode", "gemini", "groq", "cloudflare", "nvidia", "pollinations"]
+      ? ["openrouter", "opencode", "gemini", "nvidia", "groq", "cloudflare", "pollinations"]
       : PROVIDER === "gemini"
-        ? ["gemini", "openrouter", "opencode", "cloudflare", "groq", "nvidia", "pollinations"]
+        ? ["gemini", "openrouter", "opencode", "nvidia", "groq", "cloudflare", "pollinations"]
         : PROVIDER === "cloudflare"
-          ? ["cloudflare", "openrouter", "opencode", "gemini", "groq", "nvidia", "pollinations"]
-          : ["openrouter", "opencode", "gemini", "groq", "cloudflare", "nvidia", "pollinations"];
+          ? ["cloudflare", "openrouter", "opencode", "gemini", "nvidia", "groq", "pollinations"]
+          : ["openrouter", "opencode", "gemini", "nvidia", "groq", "cloudflare", "pollinations"];
 
   let lastErr = null;
   let attempted = 0;
