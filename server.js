@@ -11,6 +11,7 @@ const os = require("os");
 const crypto = require("crypto");
 const PDFDocument = require("pdfkit");
 const { PDFParse } = require("pdf-parse");
+require("@napi-rs/canvas");
 const net = require("net");
 const tls = require("tls");
 const { GoogleGenAI, Modality } = require("@google/genai");
