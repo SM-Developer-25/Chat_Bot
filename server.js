@@ -34,6 +34,7 @@ const NVIDIA_MODELS = [
   "poolside/laguna-xs-2.1",
   "thinkingmachines/inkling-2-mini",
 ];
+const NVIDIA_VISION_MODEL = process.env.NVIDIA_VISION_MODEL || "nvidia/nemotron-3.5-super-vl-120b-a12b";
 const NVIDIA_IMAGE_KEY = process.env.NVIDIA_IMAGE_API_KEY || "";
 const OPENCODE_KEY = process.env.OPENCODE_API_KEY || "";
 const CLOUDFLARE_API_TOKEN = process.env.CLOUDFLARE_API_TOKEN || "";
@@ -892,6 +893,10 @@ async function geminiTurn(history, opts = {}) {
 }
 
 async function groqTurn(history, opts = {}) {
+  if (historyHasImage(history)) {
+    // Groq hosts no vision models - never pretend to see the image; fail over instead.
+    throw new Error("groq cannot view image attachments");
+  }
   let useTools = !opts.noTools && !historyHasImage(history);
   const buildMessages = () =>
     useTools
@@ -964,14 +969,17 @@ async function groqTurn(history, opts = {}) {
 }
 
 async function nvidiaTurn(history, opts = {}) {
-  let useTools = !opts.noTools && !historyHasImage(history);
-  const buildMessages = () =>
-    useTools
-      ? historyToOpenRouter(history, opts)
-      : flattenForPollinations(historyToOpenRouter(history, { ...opts, noTools: true }));
+  const hasImage = historyHasImage(history);
+  let useTools = !opts.noTools && !hasImage;
+  const buildMessages = () => {
+    if (useTools) return historyToOpenRouter(history, opts);
+    if (hasImage) return historyToOpenRouter(history, { ...opts, noTools: true });
+    return flattenForPollinations(historyToOpenRouter(history, { ...opts, noTools: true }));
+  };
+  const models = hasImage ? [NVIDIA_VISION_MODEL, ...NVIDIA_MODELS] : [...NVIDIA_MODELS];
   let lastErr = null;
   for (const key of NVIDIA_KEYS) {
-    for (const model of NVIDIA_MODELS) {
+    for (const model of models) {
       let resp;
       try {
         const body = {
@@ -986,7 +994,7 @@ async function nvidiaTurn(history, opts = {}) {
           method: "POST",
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
           body: JSON.stringify(body),
-          signal: AbortSignal.timeout(20000),
+          signal: AbortSignal.timeout(hasImage ? 40000 : 20000),
         });
       } catch (err) {
         lastErr = new Error("Nvidia is unreachable.");
@@ -996,6 +1004,10 @@ async function nvidiaTurn(history, opts = {}) {
       if (!resp.ok) {
         lastErr = new Error((data.error && (data.error.message || data.error)) || `Nvidia request failed with status ${resp.status}`);
         lastErr.status = resp.status;
+        if (resp.status === 503 && /content safety/i.test(String(lastErr.message))) {
+          // Payload-level outage: every key and model fails the same way on images.
+          throw lastErr;
+        }
         if (resp.status === 400 && useTools) {
           useTools = false;
           continue;
@@ -1355,10 +1367,11 @@ function parseOpenAiToolMessage(message) {
 
 async function openRouterTurn(history, opts = {}) {
   const useVision = historyHasImage(history);
+  const noTools = Boolean(opts.noTools) || useVision;
   const pool = opts.model
     ? [...new Set([opts.model, ...buildTextModelPool(useVision)])]
     : buildTextModelPool(useVision);
-  const messages = historyToOpenRouter(history, opts);
+  const messages = historyToOpenRouter(history, { ...opts, noTools });
   let lastErr = null;
   let rateLimited = false;
 
@@ -1370,7 +1383,7 @@ async function openRouterTurn(history, opts = {}) {
         temperature: 0.8,
         max_tokens: Number(process.env.MAX_TOKENS) || 4096,
       };
-      if (!opts.noTools) body.tools = OPENROUTER_TOOLS;
+      if (!noTools) body.tools = OPENROUTER_TOOLS;
       if (opts.onDelta) {
         body.stream = true;
         const res = await openRouterRequest("/chat/completions", body, 0, true);
@@ -1409,8 +1422,9 @@ async function openRouterTurn(history, opts = {}) {
 }
 
 async function openCodeTurn(history, opts = {}) {
-  const messages = historyToOpenRouter(history, opts);
   const useVision = historyHasImage(history);
+  const noTools = Boolean(opts.noTools) || useVision;
+  const messages = historyToOpenRouter(history, { ...opts, noTools });
   const models = [
     ...new Set([
       opts.model || TEXT_MODEL,
@@ -1428,13 +1442,13 @@ async function openCodeTurn(history, opts = {}) {
         temperature: 0.8,
         max_tokens: Number(process.env.MAX_TOKENS) || 4096,
       };
-      if (!opts.noTools) body.tools = OPENROUTER_TOOLS;
+      if (!noTools) body.tools = OPENROUTER_TOOLS;
       const data = await openCodeRequest("/chat/completions", body);
       const message = (data.choices && data.choices[0] && data.choices[0].message) || {};
       return { ...parseOpenAiToolMessage(message), usage: data.usage };
     } catch (err) {
       lastErr = err;
-      if (err.status === 400 && !opts.noTools) {
+      if (err.status === 400 && !noTools) {
         return openCodeTurn(history, { ...opts, noTools: true });
       }
       if (err.status === 429 || err.status === 403 || err.status === 404 || err.status >= 500) continue;
@@ -1578,10 +1592,15 @@ async function readOpenAiStream(res, onDelta) {
 }
 
 async function cloudflareTurn(history, opts = {}) {
-  const model = opts.model || (PROVIDER === "cloudflare" ? TEXT_MODEL : CLOUDFLARE_TEXT_MODEL);
+  const hasImage = historyHasImage(history);
+  const model = hasImage
+    ? process.env.CLOUDFLARE_VISION_MODEL || "@cf/meta/llama-4-scout-17b-16e-instruct"
+    : opts.model || (PROVIDER === "cloudflare" ? TEXT_MODEL : CLOUDFLARE_TEXT_MODEL);
   const body = {
     model,
-    messages: flattenForCloudflare(historyToOpenRouter(history, { ...opts, noTools: true })),
+    messages: hasImage
+      ? historyToOpenRouter(history, { ...opts, noTools: true })
+      : flattenForCloudflare(historyToOpenRouter(history, { ...opts, noTools: true })),
     temperature: 0.8,
     max_tokens: Number(process.env.MAX_TOKENS) || 4096,
   };
@@ -2537,8 +2556,16 @@ function withTimeout(promise, ms, label) {
 
 async function modelTurn(history, opts = {}, _retried = false) {
   history = boundHistory(history);
-  const order =
-    PROVIDER === "openrouter"
+  const hasImage = historyHasImage(history);
+  // Image requests only go to providers that truly receive the picture;
+  // groq/cloudflare/pollinations flatten images away and would pretend not to see it.
+  const order = hasImage
+    ? PROVIDER === "openrouter"
+      ? ["openrouter", "opencode", "gemini", "cloudflare", "nvidia"]
+      : PROVIDER === "cloudflare"
+        ? ["cloudflare", "gemini", "openrouter", "opencode", "nvidia"]
+        : ["gemini", "cloudflare", "openrouter", "opencode", "nvidia"]
+    : PROVIDER === "openrouter"
       ? ["openrouter", "opencode", "gemini", "nvidia", "groq", "cloudflare", "pollinations"]
       : PROVIDER === "gemini"
         ? ["gemini", "openrouter", "opencode", "nvidia", "groq", "cloudflare", "pollinations"]
@@ -2579,8 +2606,8 @@ async function modelTurn(history, opts = {}, _retried = false) {
                 : p === "groq"
                   ? await withTimeout(groqTurn(history, opts), 30000, "groq")
                   : p === "nvidia"
-                    ? await withTimeout(nvidiaTurn(history, opts), 25000, "nvidia")
-                    : await withTimeout(geminiTurn(history, opts), opts.deep ? 25000 : 15000, "gemini");
+                    ? await withTimeout(nvidiaTurn(history, opts), hasImage ? 45000 : 25000, "nvidia")
+                    : await withTimeout(geminiTurn(history, opts), opts.deep || hasImage ? 30000 : 15000, "gemini");
       if (!turn || (!String(turn.text || "").trim() && !(turn.toolCalls && turn.toolCalls.length))) {
         throw new Error("empty response");
       }
@@ -2644,12 +2671,21 @@ async function modelTurn(history, opts = {}, _retried = false) {
       delete providerCooldown[minP];
       return modelTurn(history, opts, true);
     }
-    const err = new Error("All AI providers are temporarily out of capacity. Please wait a moment and try again.");
+    const err = new Error(
+      hasImage
+        ? "I couldn't view your image right now - the image-analysis providers are busy. Please try again in a moment."
+        : "All AI providers are temporarily out of capacity. Please wait a moment and try again."
+    );
     err.status = 503;
     throw err;
   }
   if (lastErr && (attempted > 1 || cooldownSkipped) && /1 reply every|45 seconds/i.test(String(lastErr.message))) {
     const err = new Error("All AI providers are temporarily out of capacity. Please wait a moment and try again.");
+    err.status = 503;
+    throw err;
+  }
+  if (hasImage) {
+    const err = new Error("I couldn't view your image right now - the image-analysis providers are busy. Please try again in a moment.");
     err.status = 503;
     throw err;
   }
