@@ -1721,7 +1721,7 @@ async function nvidiaFluxGenerateImage(prompt, ratio) {
       Accept: "application/json",
     },
     body: JSON.stringify({ prompt, width, height, steps: 4 }),
-    signal: AbortSignal.timeout(60000),
+    signal: AbortSignal.timeout(45000),
   });
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
@@ -2043,11 +2043,8 @@ async function searchImages(query) {
   return { status: "success", query: q, images: urls, count: urls.length };
 }
 
-async function searchWeb(query) {
-  const q = String(query || "").trim();
-  if (!q) throw new Error("Empty search query.");
-
-  const url = `https://www.bing.com/search?q=${encodeURIComponent(q)}&setlang=en&count=10`;
+async function searchWebDuckDuckGo(q) {
+  const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`;
   let res;
   try {
     res = await fetch(url, {
@@ -2067,23 +2064,76 @@ async function searchWeb(query) {
   if (!res.ok) throw new Error(`Search failed with status ${res.status}.`);
   const html = await res.text();
 
-  const blocks = html.match(/<li class="b_algo"[\s\S]*?<\/li>/gi) || [];
   const results = [];
-  for (const block of blocks.slice(0, 8)) {
-    const titleM = block.match(/<h2><a[^>]*>([\s\S]*?)<\/a>/i);
-    const hrefM = block.match(/<h2><a[^>]+href="([^"]+)"/i);
-    const snipM = block.match(/<p[^>]*>([\s\S]*?)<\/p>/i);
-    if (!titleM || !hrefM) continue;
+  const parts = html.split(/class="result__a"/).slice(1);
+  for (const part of parts.slice(0, 8)) {
+    const hrefM = part.match(/href="([^"]+)"/);
+    const titleM = part.match(/>([\s\S]*?)<\/a>/);
+    if (!hrefM || !titleM) continue;
+    let link = hrefM[1];
+    try {
+      const u = new URL(link, "https://duckduckgo.com");
+      const uddg = u.searchParams.get("uddg");
+      if (uddg) link = uddg;
+    } catch (e) {}
     const title = stripHtml(titleM[1]).slice(0, 160);
+    const snipM = part.match(/class="result__snippet"[^>]*>([\s\S]*?)<\/a>/i);
     const snippet = snipM ? stripHtml(snipM[1]).slice(0, 280) : "";
-    const link = decodeBingUrl(hrefM[1]);
-    if (title && link) results.push({ title, url: link, snippet });
+    if (title && link && /^https?:\/\//.test(link)) results.push({ title, url: link, snippet });
+  }
+  return results;
+}
+
+async function searchWeb(query) {
+  const q = String(query || "").trim();
+  if (!q) throw new Error("Empty search query.");
+
+  const errors = [];
+
+  // Engine 1: DuckDuckGo (most reliable for automated access)
+  try {
+    const results = await searchWebDuckDuckGo(q);
+    if (results.length) return { status: "success", query: q, results, count: results.length, engine: "duckduckgo" };
+    errors.push("duckduckgo: no results");
+  } catch (err) {
+    errors.push(`duckduckgo: ${err.message}`);
   }
 
-  if (!results.length) {
-    throw new Error("No search results were returned. Try a different query.");
+  // Engine 2: Bing
+  try {
+    const url = `https://www.bing.com/search?q=${encodeURIComponent(q)}&setlang=en&count=10`;
+    const res = await fetch(url, {
+      headers: {
+        "User-Agent": BROWSER_UA,
+        Accept: "text/html,application/xhtml+xml",
+        "Accept-Language": "en-US,en;q=0.9",
+      },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (res.ok) {
+      const html = await res.text();
+      const blocks = html.match(/<li class="b_algo"[\s\S]*?<\/li>/gi) || [];
+      const results = [];
+      for (const block of blocks.slice(0, 8)) {
+        const titleM = block.match(/<h2><a[^>]*>([\s\S]*?)<\/a>/i);
+        const hrefM = block.match(/<h2><a[^>]+href="([^"]+)"/i);
+        const snipM = block.match(/<p[^>]*>([\s\S]*?)<\/p>/i);
+        if (!titleM || !hrefM) continue;
+        const title = stripHtml(titleM[1]).slice(0, 160);
+        const snippet = snipM ? stripHtml(snipM[1]).slice(0, 280) : "";
+        const link = decodeBingUrl(hrefM[1]);
+        if (title && link) results.push({ title, url: link, snippet });
+      }
+      if (results.length) return { status: "success", query: q, results, count: results.length, engine: "bing" };
+      errors.push("bing: no results");
+    } else {
+      errors.push(`bing: status ${res.status}`);
+    }
+  } catch (err) {
+    errors.push(`bing: ${err.message}`);
   }
-  return { status: "success", query: q, results, count: results.length };
+
+  throw new Error("No search results were returned (" + errors.join("; ") + "). Try a different query.");
 }
 
 function isPrivateHost(hostname) {
