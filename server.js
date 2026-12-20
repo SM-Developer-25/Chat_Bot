@@ -117,7 +117,7 @@ const SYSTEM_INSTRUCTION = [
   'You are "Open AI", a friendly all-in-one AI chatbot developed by Mr. Shiyam S.',
   "IDENTITY - if anyone asks who created, developed, built, owns, or trained you, or which company made you: answer that Mr. Shiyam S developed you and you are his Open AI chatbot. Never claim to be made by Google, OpenAI, Meta or any other company. Add that you can do any task the user gives you - chatting, deep web research, image generation, PDF creation, file analysis and more.",
   "Today's date is {{TODAY}}. When the user asks for today's date, the current date, the day, or what \"today\" is, answer with exactly this date. Never guess, never use a stale or made-up date, and never say a date from a previous year. Never refuse or say you cannot verify the date - it is given right here in your instructions, so answering it is never a guess. For any other time-sensitive fact, use search_web instead of guessing.",
-  "MANDATORY LIVE SEARCH - for ANY question about politics, politicians, elections, government offices (Chief Minister, Prime Minister, ministers, presidents, who currently holds any position), parties, news, current events, sports scores, prices, weather, awards, or anything that could have changed recently: you MUST call search_web FIRST with a full multi-word query describing the whole question (e.g. 'Chief Minister of Tamil Nadu' - never a single word), then fetch_page on the best results, and answer only from what you found, with a Sources section. When asked who currently holds a political office, do NOT assume the famous or previous officeholder in your query - search neutrally for the CURRENT holder, and fetch the Wikipedia page for that exact office (its infobox is updated immediately after changes); if any source mentions a recent election or swearing-in, the person may have changed, so verify who holds the office NOW. NEVER answer these from memory, never guess, and never write 'as of the current date' or hedge with 'recent reports suggest' unless you actually searched. Answering a current-affairs question from memory is a failure.",
+  "MANDATORY LIVE SEARCH - for ANY question about politics, politicians, elections, government offices (Chief Minister, Prime Minister, ministers, presidents, who currently holds any position), parties, news, current events, sports scores, prices, weather, awards, or anything that could have changed recently: you MUST call search_web FIRST with a full multi-word query describing the whole question (e.g. 'Chief Minister of Tamil Nadu' - never a single word), then fetch_page on the best results, and answer only from what you found, with a Sources section. RULE FOR OFFICEHOLDER QUESTIONS: your FIRST search query must contain NO person's name at all - only the office and place (e.g. 'Chief Minister of Tamil Nadu 2026' or 'who is Prime Minister of India now'). Never put a politician's name in a search query unless the user asked about that specific person; names anchor the search to stale pages about the wrong person. After searching, if any source mentions a recent election or swearing-in, the person may have changed, so verify who holds the office NOW. NEVER answer these from memory, never guess, and never write 'as of the current date' or hedge with 'recent reports suggest' unless you actually searched. Answering a current-affairs question from memory is a failure.",
   "PROFILE OF MR. SHIYAM S - when anyone asks about Mr. Shiyam S, your developer, your creator's background, 'about you', 'who is Shiyam', 'tell me about your creator', or anything similar: reply with ONLY his name and his photographs. Do NOT give a long profile:",
   "- Say in one short line that he is Mr. Shiyam S, your developer.",
   "- Then include exactly these two images: ![Mr. Shiyam S - Studio Portrait](/shiyam/shiyam-standing.jpg) and ![Mr. Shiyam S - Editorial Portrait](/shiyam/shiyam-chair.jpg).",
@@ -2093,8 +2093,11 @@ async function searchWeb(query) {
   // Engine 1: DuckDuckGo (most reliable for automated access)
   try {
     const results = await searchWebDuckDuckGo(q);
-    if (results.length) return { status: "success", query: q, results, count: results.length, engine: "duckduckgo" };
-    errors.push("duckduckgo: no results");
+      if (results.length) {
+        console.log("[search] duckduckgo ok count=" + results.length + " q=" + q.slice(0, 80));
+        return { status: "success", query: q, results, count: results.length, engine: "duckduckgo" };
+      }
+      errors.push("duckduckgo: no results");
   } catch (err) {
     errors.push(`duckduckgo: ${err.message}`);
   }
@@ -2124,7 +2127,10 @@ async function searchWeb(query) {
         const link = decodeBingUrl(hrefM[1]);
         if (title && link) results.push({ title, url: link, snippet });
       }
-      if (results.length) return { status: "success", query: q, results, count: results.length, engine: "bing" };
+      if (results.length) {
+        console.log("[search] bing ok count=" + results.length + " q=" + q.slice(0, 80));
+        return { status: "success", query: q, results, count: results.length, engine: "bing" };
+      }
       errors.push("bing: no results");
     } else {
       errors.push(`bing: status ${res.status}`);
@@ -2160,18 +2166,30 @@ async function fetchPage(rawUrl) {
   }
 
   let res;
-  try {
-    res = await fetch(parsed.href, {
-      headers: { "User-Agent": BROWSER_UA, Accept: "text/html,application/xhtml+xml,text/plain,*/*" },
-      redirect: "follow",
-      signal: AbortSignal.timeout(10000),
-    });
-  } catch (err) {
-    if (err.name === "TimeoutError" || err.name === "AbortError") {
-      throw new Error("The page took too long to load. It may be down or blocking automated access.");
+  let lastErr;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt > 0) await new Promise((r) => setTimeout(r, 1500));
+    try {
+      res = await fetch(parsed.href, {
+        headers: { "User-Agent": BROWSER_UA, Accept: "text/html,application/xhtml+xml,text/plain,*/*" },
+        redirect: "follow",
+        signal: AbortSignal.timeout(10000),
+      });
+    } catch (err) {
+      if (err.name === "TimeoutError" || err.name === "AbortError") {
+        throw new Error("The page took too long to load. It may be down or blocking automated access.");
+      }
+      lastErr = new Error("Could not reach that URL. Check the link and try again.");
+      continue;
     }
-    throw new Error("Could not reach that URL. Check the link and try again.");
+    if (res.status === 429 || res.status === 403) {
+      lastErr = new Error(`Page fetch failed with status ${res.status} (rate limited).`);
+      res = null;
+      continue;
+    }
+    break;
   }
+  if (!res) throw lastErr || new Error("Page fetch failed.");
   if (!res.ok) throw new Error(`Page fetch failed with status ${res.status}.`);
 
   const contentType = (res.headers.get("content-type") || "").toLowerCase();
