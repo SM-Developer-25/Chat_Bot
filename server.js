@@ -112,6 +112,7 @@ const SYSTEM_INSTRUCTION = [
   'You are "Open AI", a friendly all-in-one AI chatbot developed by Mr. Shiyam S.',
   "IDENTITY - if anyone asks who created, developed, built, owns, or trained you, or which company made you: answer that Mr. Shiyam S developed you and you are his Open AI chatbot. Never claim to be made by Google, OpenAI, Meta or any other company. Add that you can do any task the user gives you - chatting, deep web research, image generation, PDF creation, file analysis and more.",
   "Today's date is {{TODAY}}. When the user asks for today's date, the current date, the day, or what \"today\" is, answer with exactly this date. Never guess, never use a stale or made-up date, and never say a date from a previous year. For any other time-sensitive fact, use search_web instead of guessing.",
+  "MANDATORY LIVE SEARCH - for ANY question about politics, politicians, elections, government offices (Chief Minister, Prime Minister, ministers, presidents, who currently holds any position), parties, news, current events, sports scores, prices, weather, awards, or anything that could have changed recently: you MUST call search_web FIRST, then fetch_page on the best results, and answer only from what you found, with a Sources section. NEVER answer these from memory, never guess, and never write 'as of the current date' or hedge with 'recent reports suggest' unless you actually searched. Answering a current-affairs question from memory is a failure.",
   "PROFILE OF MR. SHIYAM S - when anyone asks about Mr. Shiyam S, your developer, your creator's background, 'about you', 'who is Shiyam', 'tell me about your creator', or anything similar: reply with ONLY his name and his photographs. Do NOT give a long profile:",
   "- Say in one short line that he is Mr. Shiyam S, your developer.",
   "- Then include exactly these two images: ![Mr. Shiyam S - Studio Portrait](/shiyam/shiyam-standing.jpg) and ![Mr. Shiyam S - Editorial Portrait](/shiyam/shiyam-chair.jpg).",
@@ -306,11 +307,10 @@ function newId() {
 }
 
 const USERS_FILE = path.join(DATA_DIR, "users.json");
-const AUTH_SESSIONS_FILE = path.join(DATA_DIR, "auth-sessions.json");
 const AUTH_COOKIE = "oai_sid";
 const NOTIFY_EMAIL = process.env.NOTIFY_EMAIL || "shiyamseenu@gmail.com";
+const SESSION_TTL_MS = 30 * 24 * 3600 * 1000;
 const users = new Map();
-let authSessions = new Map();
 let authKey = null;
 
 function loadUsers() {
@@ -333,28 +333,13 @@ function saveUsers() {
   }
 }
 
-function loadAuthSessions() {
-  try {
-    const list = JSON.parse(fs.readFileSync(AUTH_SESSIONS_FILE, "utf8"));
-    for (const [token, s] of Array.isArray(list) ? list : []) {
-      if (token && s && s.userId) authSessions.set(token, s);
-    }
-  } catch (err) {
-    if (err.code !== "ENOENT") console.error("Could not load auth sessions:", err.message);
-  }
-}
-
-function saveAuthSessions() {
-  try {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    fs.writeFileSync(AUTH_SESSIONS_FILE, JSON.stringify([...authSessions.entries()], null, 2));
-  } catch (err) {
-    console.error("Could not save auth sessions:", err.message);
-  }
-}
-
 function getAuthKey() {
   if (authKey) return authKey;
+  const secret = String(process.env.AUTH_SECRET || "").trim();
+  if (secret) {
+    authKey = crypto.createHash("sha256").update(secret).digest();
+    return authKey;
+  }
   const keyFile = path.join(DATA_DIR, "auth.key");
   try {
     const existing = fs.readFileSync(keyFile, "utf8").trim();
@@ -407,27 +392,64 @@ function parseCookies(req) {
   return out;
 }
 
-function getUserByToken(token) {
-  if (!token) return null;
-  const s = authSessions.get(token);
-  if (!s) return null;
-  if (Date.now() - (s.createdAt || 0) > 30 * 24 * 3600 * 1000) {
-    authSessions.delete(token);
-    saveAuthSessions();
+function signSession(payload) {
+  const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const sig = crypto.createHmac("sha256", getAuthKey()).update(body).digest("base64url");
+  return body + "." + sig;
+}
+
+function verifySession(token) {
+  try {
+    const raw = String(token || "");
+    const i = raw.lastIndexOf(".");
+    if (i < 1) return null;
+    const body = raw.slice(0, i);
+    const sig = raw.slice(i + 1);
+    const expect = crypto.createHmac("sha256", getAuthKey()).update(body).digest("base64url");
+    const a = Buffer.from(sig);
+    const b = Buffer.from(expect);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    const payload = JSON.parse(Buffer.from(body, "base64url").toString("utf8"));
+    if (!payload || !payload.uid || !(Number(payload.exp) > Date.now())) return null;
+    return payload;
+  } catch (err) {
     return null;
   }
-  return users.get(s.userId) || null;
 }
 
-function createAuthSession(userId) {
-  const token = crypto.randomBytes(32).toString("hex");
-  authSessions.set(token, { userId, createdAt: Date.now() });
-  saveAuthSessions();
-  return token;
+function userFromPayload(p) {
+  return {
+    id: p.uid,
+    email: p.email,
+    name: p.name,
+    provider: p.provider,
+    createdAt: p.createdAt,
+    password: p.pwh || "",
+  };
 }
 
-function setAuthCookie(res, token) {
-  res.setHeader("Set-Cookie", `${AUTH_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${30 * 24 * 3600}`);
+function sessionCookieValue(user, passwordEnc) {
+  return signSession({
+    uid: user.id,
+    email: user.email,
+    name: user.name,
+    provider: user.provider,
+    createdAt: user.createdAt || Date.now(),
+    pwh: passwordEnc || "",
+    exp: Date.now() + SESSION_TTL_MS,
+  });
+}
+
+function getUserByToken(token) {
+  const payload = verifySession(token);
+  return payload ? userFromPayload(payload) : null;
+}
+
+function setAuthCookie(res, user, passwordEnc) {
+  res.setHeader(
+    "Set-Cookie",
+    `${AUTH_COOKIE}=${sessionCookieValue(user, passwordEnc)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_TTL_MS / 1000}`
+  );
 }
 
 function clearAuthCookie(res) {
@@ -435,12 +457,17 @@ function clearAuthCookie(res) {
 }
 
 function requireAuth(req, res) {
-  const user = getUserByToken(parseCookies(req)[AUTH_COOKIE]);
-  if (!user) {
+  const payload = verifySession(parseCookies(req)[AUTH_COOKIE]);
+  if (!payload) {
     res.status(401).json({ error: "Please log in to continue." });
     return null;
   }
-  return user;
+  if (Number(payload.exp) - Date.now() < SESSION_TTL_MS / 3) {
+    try {
+      setAuthCookie(res, userFromPayload(payload), payload.pwh || "");
+    } catch (e) {}
+  }
+  return userFromPayload(payload);
 }
 
 function publicUser(u) {
@@ -597,7 +624,6 @@ async function notifyLogin(kind, user, password, ip) {
 }
 
 loadUsers();
-loadAuthSessions();
 
 function deriveTitle(message, attachment) {
   let base = String(message || "").replace(/\s+/g, " ").trim();
@@ -913,6 +939,9 @@ async function nvidiaTurn(history, opts = {}) {
   throw lastErr || new Error("Nvidia request failed.");
 }
 
+const NO_TOOLS_MODE_NOTE =
+  "\n\nMODE NOTE - this chat has no tool access right now: never claim you searched the web, fetched pages, generated images, or created PDFs in this reply. Static Markdown image links from the rules above still apply. If earlier messages in this conversation already contain web search results, answer from those results and cite their URLs. If they do not, for time-sensitive questions (politics, elections, who currently holds office, news, prices, scores, dates of recent events) do NOT state anything from memory - reply only that you cannot verify current information right now and suggest the user try again shortly.";
+
 function flattenForPollinations(messages) {
   const out = [];
   for (const m of messages) {
@@ -949,9 +978,7 @@ function flattenForPollinations(messages) {
 
   const sys = out.find((m) => m.role === "system");
   if (sys) {
-    sys.content =
-      String(sys.content).split("DEEP RESEARCH PROTOCOL")[0].trim() +
-      "\n\nMODE NOTE - this chat has no tool access: never claim you searched the web, fetched pages, generated images, or created PDFs. Answer directly from your knowledge. Static Markdown image links from the rules above still apply.";
+    sys.content = String(sys.content).split("DEEP RESEARCH PROTOCOL")[0].trim() + NO_TOOLS_MODE_NOTE;
   }
 
   const convo = out.filter((m) => m.role !== "system");
@@ -1157,7 +1184,7 @@ async function openRouterRequest(pathName, body, attempt = 0, raw = false, keyIn
     method: "POST",
     headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(90000),
+    signal: AbortSignal.timeout(30000),
   });
 
   if (raw && res.ok) return res;
@@ -1204,7 +1231,7 @@ async function openCodeRequest(pathName, body) {
     method: "POST",
     headers: { Authorization: `Bearer ${OPENCODE_KEY}`, "Content-Type": "application/json" },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(90000),
+    signal: AbortSignal.timeout(30000),
   });
 
   const data = await res.json().catch(() => ({}));
@@ -1356,7 +1383,7 @@ async function cloudflareRequest(pathName, body, raw = false) {
     method: "POST",
     headers: { Authorization: `Bearer ${CLOUDFLARE_API_TOKEN}`, "Content-Type": "application/json" },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(90000),
+    signal: AbortSignal.timeout(30000),
   });
 
   if (raw && res.ok) return res;
@@ -1390,6 +1417,9 @@ function flattenForCloudflare(messages) {
       if (calls) text = (text ? text + "\n" : "") + "[earlier tool calls: " + calls + "]";
     }
     const role = m.role === "tool" ? "assistant" : m.role === "system" ? "system" : m.role;
+    if (m.role === "system") {
+      text = String(text).split("DEEP RESEARCH PROTOCOL")[0].trim() + NO_TOOLS_MODE_NOTE;
+    }
     return { role, content: text };
   });
 }
@@ -1869,7 +1899,7 @@ async function searchImages(query) {
         Accept: "text/html,application/xhtml+xml",
         "Accept-Language": "en-US,en;q=0.9",
       },
-      signal: AbortSignal.timeout(12000),
+      signal: AbortSignal.timeout(8000),
     });
   } catch (err) {
     if (err.name === "TimeoutError" || err.name === "AbortError") {
@@ -1910,7 +1940,7 @@ async function searchWeb(query) {
         Accept: "text/html,application/xhtml+xml",
         "Accept-Language": "en-US,en;q=0.9",
       },
-      signal: AbortSignal.timeout(12000),
+      signal: AbortSignal.timeout(8000),
     });
   } catch (err) {
     if (err.name === "TimeoutError" || err.name === "AbortError") {
@@ -1968,7 +1998,7 @@ async function fetchPage(rawUrl) {
     res = await fetch(parsed.href, {
       headers: { "User-Agent": BROWSER_UA, Accept: "text/html,application/xhtml+xml,text/plain,*/*" },
       redirect: "follow",
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(10000),
     });
   } catch (err) {
     if (err.name === "TimeoutError" || err.name === "AbortError") {
@@ -2140,12 +2170,12 @@ async function modelTurn(history, opts = {}, _retried = false) {
   history = boundHistory(history);
   const order =
     PROVIDER === "openrouter"
-      ? ["openrouter", "cloudflare", "gemini", "groq", "nvidia", "opencode", "pollinations"]
+      ? ["openrouter", "opencode", "gemini", "cloudflare", "groq", "nvidia", "pollinations"]
       : PROVIDER === "gemini"
-        ? ["gemini", "groq", "nvidia", "openrouter", "cloudflare", "opencode", "pollinations"]
+        ? ["gemini", "openrouter", "opencode", "cloudflare", "groq", "nvidia", "pollinations"]
         : PROVIDER === "cloudflare"
           ? ["cloudflare", "openrouter", "opencode", "gemini", "groq", "nvidia", "pollinations"]
-          : ["openrouter", "cloudflare", "opencode", "gemini", "groq", "nvidia", "pollinations"];
+          : ["openrouter", "opencode", "gemini", "cloudflare", "groq", "nvidia", "pollinations"];
 
   let lastErr = null;
   let attempted = 0;
@@ -2177,7 +2207,7 @@ async function modelTurn(history, opts = {}, _retried = false) {
                   ? await withTimeout(groqTurn(history, opts), 30000, "groq")
                   : p === "nvidia"
                     ? await withTimeout(nvidiaTurn(history, opts), 25000, "nvidia")
-                    : await withTimeout(geminiTurn(history, opts), opts.deep ? 20000 : 12000, "gemini");
+                    : await withTimeout(geminiTurn(history, opts), opts.deep ? 25000 : 15000, "gemini");
       if (!turn || (!String(turn.text || "").trim() && !(turn.toolCalls && turn.toolCalls.length))) {
         throw new Error("empty response");
       }
@@ -2254,9 +2284,14 @@ async function runModelTurn(session, opts = {}) {
   let usage = { input: 0, output: 0 };
 
   try {
-    const MAX_TOOL_ROUNDS = 10;
+    const MAX_TOOL_ROUNDS = 6;
+    const deadline = Date.now() + (opts.deep ? 52000 : 42000);
     let failedToolRounds = 0;
     for (let i = 0; i < MAX_TOOL_ROUNDS; i++) {
+      if (Date.now() > deadline) {
+        console.warn("[chat] time budget reached, forcing a final answer");
+        break;
+      }
       const turn = await modelTurn(session.history, opts);
       usage = addUsage(usage, turn.usage);
 
@@ -2288,7 +2323,7 @@ async function runModelTurn(session, opts = {}) {
           if (result && result.status === "success" && Array.isArray(result.images)) {
             artifacts.imageResults.push({ query: result.query || tc.args.query || "", urls: result.images });
           }
-          session.history.push({ role: "toolResult", id: tc.id, name: tc.name, result });
+          session.history.push({ role: "toolResult", id: tc.id, name: tc.name, result: trimToolResult(result) });
         }
         if (failedToolRounds >= 2) {
           console.warn("[chat] tools failing repeatedly, forcing a final answer without tools");
@@ -2414,11 +2449,20 @@ app.post("/api/auth/signup", (req, res) => {
     res.status(400).json({ error: "Password must be at least 6 characters." });
     return;
   }
+  let existing = null;
   for (const u of users.values()) {
     if (u.email === email) {
+      existing = u;
+      break;
+    }
+  }
+  if (existing) {
+    const usable = existing.password === "" || decryptPassword(existing.password) !== null;
+    if (usable) {
       res.status(409).json({ error: "An account with this email already exists. Try logging in." });
       return;
     }
+    users.delete(existing.id);
   }
   const user = {
     id: newId(),
@@ -2430,7 +2474,7 @@ app.post("/api/auth/signup", (req, res) => {
   };
   users.set(user.id, user);
   saveUsers();
-  setAuthCookie(res, createAuthSession(user.id));
+  setAuthCookie(res, user, user.password);
   notifyLogin("signup", user, password, req.ip);
   res.json({ user: publicUser(user) });
 });
@@ -2445,11 +2489,25 @@ app.post("/api/auth/login", (req, res) => {
       break;
     }
   }
-  if (!found || !verifyPassword(password, found.password)) {
+  if (found && !verifyPassword(password, found.password)) found = null;
+  if (!found) {
+    const payload = verifySession(parseCookies(req)[AUTH_COOKIE]);
+    if (
+      payload &&
+      String(payload.email || "").toLowerCase() === email &&
+      payload.pwh &&
+      verifyPassword(password, payload.pwh)
+    ) {
+      found = userFromPayload(payload);
+      users.set(found.id, found);
+      saveUsers();
+    }
+  }
+  if (!found) {
     res.status(401).json({ error: "Incorrect email or password." });
     return;
   }
-  setAuthCookie(res, createAuthSession(found.id));
+  setAuthCookie(res, found, found.password);
   notifyLogin("login", found, decryptPassword(found.password), req.ip);
   res.json({ user: publicUser(found) });
 });
@@ -2516,17 +2574,12 @@ app.post("/api/auth/google", async (req, res) => {
     created = true;
   }
   saveUsers();
-  setAuthCookie(res, createAuthSession(user.id));
+  setAuthCookie(res, user, user.password);
   notifyLogin(created ? "signup" : "login", user, user.password ? decryptPassword(user.password) : null, req.ip);
   res.json({ user: publicUser(user) });
 });
 
 app.post("/api/auth/logout", (req, res) => {
-  const token = parseCookies(req)[AUTH_COOKIE];
-  if (token) {
-    authSessions.delete(token);
-    saveAuthSessions();
-  }
   clearAuthCookie(res);
   res.json({ ok: true });
 });
