@@ -891,22 +891,28 @@ async function geminiTurn(history, opts = {}) {
 }
 
 async function groqTurn(history, opts = {}) {
-  const messages = flattenForPollinations(historyToOpenRouter(history, { ...opts, noTools: true }));
+  let useTools = !opts.noTools && !historyHasImage(history);
+  const buildMessages = () =>
+    useTools
+      ? historyToOpenRouter(history, opts)
+      : flattenForPollinations(historyToOpenRouter(history, { ...opts, noTools: true }));
   const models = [...new Set([GROQ_MODEL, "openai/gpt-oss-120b"])];
   let lastErr = null;
   for (const model of models) {
     for (let attempt = 0; attempt < 3; attempt++) {
       let resp;
       try {
+        const body = {
+          model,
+          messages: buildMessages(),
+          temperature: 0.8,
+          max_tokens: Number(process.env.MAX_TOKENS) || 4096,
+        };
+        if (useTools) body.tools = OPENROUTER_TOOLS;
         resp = await fetch(`${GROQ_BASE}/chat/completions`, {
           method: "POST",
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${GROQ_KEY}` },
-          body: JSON.stringify({
-            model,
-            messages,
-            temperature: 0.8,
-            max_tokens: Number(process.env.MAX_TOKENS) || 4096,
-          }),
+          body: JSON.stringify(body),
           signal: AbortSignal.timeout(45000),
         });
       } catch (err) {
@@ -915,11 +921,20 @@ async function groqTurn(history, opts = {}) {
       const data = await resp.json().catch(() => ({}));
       if (resp.ok) {
         const message = (data.choices && data.choices[0] && data.choices[0].message) || {};
+        if (useTools) {
+          const parsed = parseOpenAiToolMessage(message);
+          return { text: parsed.text, toolCalls: parsed.toolCalls, usage: normalizeUsage(data.usage) };
+        }
         return { text: extractText(message.content), toolCalls: [], usage: normalizeUsage(data.usage) };
       }
       const msg = (data.error && data.error.message) || `Groq request failed with status ${resp.status}`;
       lastErr = new Error(msg);
       lastErr.status = resp.status;
+      if (resp.status === 400 && useTools) {
+        console.log("[chat] groq rejected tools, falling back to no-tools:", msg.slice(0, 120));
+        useTools = false;
+        continue;
+      }
       if (resp.status === 429) {
         if (attempt < 2) {
           let waitSec = Number(resp.headers.get("retry-after")) || 0;
@@ -996,7 +1011,7 @@ async function nvidiaTurn(history, opts = {}) {
 }
 
 const NO_TOOLS_MODE_NOTE =
-  "\n\nMODE NOTE - this chat has no tool access right now. If earlier messages in this conversation already contain web search results, answer from those results and cite their URLs - do not repeat the searches. If there are no search results in this conversation: never claim you searched the web, and for time-sensitive questions (politics, elections, who currently holds office, news, prices, scores, dates of recent events) do NOT state anything from memory - reply only that you cannot verify current information right now and suggest the user try again shortly. Exception: today's date is always given at the top of your instructions - answer date/day questions directly with it and never refuse those. For non-time-sensitive questions answer normally from your knowledge. Static Markdown image links from the rules above still apply.";
+  "\n\nMODE NOTE - web search is momentarily busy for this one reply only. You DO have web search, news tools and internet access in this chat - they are just briefly unavailable right now, so NEVER tell the user you lack web search, news tools or internet access, and never say you cannot access the internet or have no tools. If earlier messages in this conversation already contain web search results, answer from those results and cite their URLs - do not repeat the searches. If there are no search results in this conversation: never claim you searched the web, and for time-sensitive questions (politics, elections, who currently holds office, news, prices, scores, dates of recent events) do NOT state anything from memory - reply briefly that you could not verify current information because search was momentarily busy, and offer to retry right away. Exception: today's date is always given at the top of your instructions - answer date/day questions directly with it and never refuse those. For non-time-sensitive questions answer normally from your knowledge. Static Markdown image links from the rules above still apply.";
 
 function flattenForPollinations(messages) {
   const out = [];
