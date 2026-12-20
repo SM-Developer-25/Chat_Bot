@@ -733,7 +733,7 @@ function removeFileSafe(filePath) {
   }
 }
 
-function historyToGemini(history) {
+function historyToGemini(history, opts = {}) {
   const contents = [];
   let lastRole = null;
 
@@ -748,6 +748,7 @@ function historyToGemini(history) {
       contents.push({ role: "model", parts: h.parts.filter((p) => p.type === "text").map((p) => ({ text: p.text })) });
       lastRole = "model";
     } else if (h.role === "toolCall") {
+      if (opts.noTools) continue;
       const part = { functionCall: { id: h.id, name: h.name, args: h.args || {} } };
       if (lastRole === "toolCall" && contents.length) {
         contents[contents.length - 1].parts.push(part);
@@ -756,6 +757,11 @@ function historyToGemini(history) {
       }
       lastRole = "toolCall";
     } else if (h.role === "toolResult") {
+      if (opts.noTools) {
+        contents.push({ role: "user", parts: [{ text: `[${h.name || "tool"} result]: ${JSON.stringify(h.result || {})}` }] });
+        lastRole = "user";
+        continue;
+      }
       const part = { functionResponse: { id: h.id, name: h.name, response: { output: h.result } } };
       if (lastRole === "toolResult" && contents.length) {
         contents[contents.length - 1].parts.push(part);
@@ -770,7 +776,12 @@ function historyToGemini(history) {
 }
 
 function historyToOpenRouter(history, opts = {}) {
-  const messages = [{ role: "system", content: currentSystemInstruction(Boolean(opts.deep)) }];
+  const messages = [
+    {
+      role: "system",
+      content: currentSystemInstruction(Boolean(opts.deep)) + (opts.noTools ? NO_TOOLS_MODE_NOTE : ""),
+    },
+  ];
 
   for (const h of history) {
     if (h.role === "user") {
@@ -791,6 +802,7 @@ function historyToOpenRouter(history, opts = {}) {
         .join("\n");
       messages.push({ role: "assistant", content: text });
     } else if (h.role === "toolCall") {
+      if (opts.noTools) continue;
       const call = { id: h.id, type: "function", function: { name: h.name, arguments: JSON.stringify(h.args || {}) } };
       const last = messages[messages.length - 1];
       if (last && last.role === "assistant" && Array.isArray(last.tool_calls)) {
@@ -799,7 +811,11 @@ function historyToOpenRouter(history, opts = {}) {
         messages.push({ role: "assistant", content: null, tool_calls: [call] });
       }
     } else if (h.role === "toolResult") {
-      messages.push({ role: "tool", tool_call_id: h.id, content: JSON.stringify(h.result) });
+      if (opts.noTools) {
+        messages.push({ role: "assistant", content: `[${h.name || "tool"} result]: ${JSON.stringify(h.result || {})}` });
+      } else {
+        messages.push({ role: "tool", tool_call_id: h.id, content: JSON.stringify(h.result) });
+      }
     }
   }
 
@@ -819,9 +835,10 @@ function extractText(content) {
 async function geminiTurn(history, opts = {}) {
   const resp = await ai.models.generateContent({
     model: opts.model || (String(TEXT_MODEL).startsWith("gemini") ? TEXT_MODEL : GEMINI_TEXT_MODEL),
-    contents: historyToGemini(history),
+    contents: historyToGemini(history, opts),
     config: {
-      systemInstruction: currentSystemInstruction(Boolean(opts.deep)),
+      systemInstruction:
+        currentSystemInstruction(Boolean(opts.deep)) + (opts.noTools ? NO_TOOLS_MODE_NOTE : ""),
       tools: opts.noTools ? undefined : GEMINI_TOOLS,
       temperature: 0.8,
     },
@@ -977,7 +994,7 @@ function flattenForPollinations(messages) {
   }
 
   const sys = out.find((m) => m.role === "system");
-  if (sys) {
+  if (sys && !String(sys.content).includes("MODE NOTE")) {
     sys.content = String(sys.content).split("DEEP RESEARCH PROTOCOL")[0].trim() + NO_TOOLS_MODE_NOTE;
   }
 
@@ -1417,8 +1434,12 @@ function flattenForCloudflare(messages) {
       if (calls) text = (text ? text + "\n" : "") + "[earlier tool calls: " + calls + "]";
     }
     const role = m.role === "tool" ? "assistant" : m.role === "system" ? "system" : m.role;
-    if (m.role === "system") {
-      text = String(text).split("DEEP RESEARCH PROTOCOL")[0].trim() + NO_TOOLS_MODE_NOTE;
+    if (m.role === "system" && !String(text).includes("MODE NOTE")) {
+      text =
+        "CRITICAL: This chat has NO tools - you cannot search the web, fetch pages, or generate files. Never claim you searched. " +
+        "If the conversation below already contains web search results, answer from them and cite their URLs. " +
+        "Otherwise, for anything time-sensitive (politics, who holds office now, news, prices, scores), do not state anything from memory - say only that you cannot verify current information right now.\n\n" +
+        String(text).split("DEEP RESEARCH PROTOCOL")[0].trim();
     }
     return { role, content: text };
   });
