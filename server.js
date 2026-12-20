@@ -162,6 +162,42 @@ function currentSystemInstruction(deep) {
   return (deep ? DEEP_SYSTEM_INSTRUCTION : SYSTEM_INSTRUCTION).split("{{TODAY}}").join(label);
 }
 
+function noToolsSystemInstruction(deep) {
+  const dropPrefixes = [
+    "MANDATORY LIVE SEARCH",
+    "DEEP RESEARCH PROTOCOL",
+    "DEEP SEARCH MODE",
+    "Also call search_web",
+    "Call fetch_page",
+    "Call search_images",
+    "Call generate_image",
+    "Call create_pdf",
+    "When you use search_web",
+    "After a tool finishes",
+    "If a tool fails",
+    "Never be brief in deep search",
+  ];
+  const lines = currentSystemInstruction(deep)
+    .split("\n")
+    .filter(
+      (ln) =>
+        !dropPrefixes.some((p) => ln.startsWith(p)) &&
+        !ln.includes("never say you cannot access the internet") &&
+        !/^[0-9]\)/.test(ln)
+    );
+  const body = lines
+    .join("\n")
+    .replace(
+      " For any other time-sensitive fact, use search_web instead of guessing.",
+      " For any other time-sensitive fact, do not guess from memory - say you cannot verify it right now."
+    );
+  const critical =
+    "CRITICAL - YOU HAVE NO TOOLS IN THIS CHAT: you cannot search the web, fetch pages, generate images, or create PDFs, and you must never claim you did. " +
+    "If the conversation already contains web search results, answer from them and cite their URLs. " +
+    "If it does not and the question is time-sensitive (politics, who holds office now, news, prices, scores, dates of recent events), do NOT answer from memory - reply only that you cannot verify current information right now.\n\n";
+  return critical + body + NO_TOOLS_MODE_NOTE;
+}
+
 const TOOL_PARAMETERS = {
   generate_image: {
     name: "generate_image",
@@ -779,7 +815,9 @@ function historyToOpenRouter(history, opts = {}) {
   const messages = [
     {
       role: "system",
-      content: currentSystemInstruction(Boolean(opts.deep)) + (opts.noTools ? NO_TOOLS_MODE_NOTE : ""),
+      content: opts.noTools
+        ? noToolsSystemInstruction(Boolean(opts.deep))
+        : currentSystemInstruction(Boolean(opts.deep)),
     },
   ];
 
@@ -837,8 +875,9 @@ async function geminiTurn(history, opts = {}) {
     model: opts.model || (String(TEXT_MODEL).startsWith("gemini") ? TEXT_MODEL : GEMINI_TEXT_MODEL),
     contents: historyToGemini(history, opts),
     config: {
-      systemInstruction:
-        currentSystemInstruction(Boolean(opts.deep)) + (opts.noTools ? NO_TOOLS_MODE_NOTE : ""),
+      systemInstruction: opts.noTools
+        ? noToolsSystemInstruction(Boolean(opts.deep))
+        : currentSystemInstruction(Boolean(opts.deep)),
       tools: opts.noTools ? undefined : GEMINI_TOOLS,
       temperature: 0.8,
     },
@@ -863,7 +902,7 @@ async function geminiTurn(history, opts = {}) {
 }
 
 async function groqTurn(history, opts = {}) {
-  const messages = flattenForPollinations(historyToOpenRouter(history, opts));
+  const messages = flattenForPollinations(historyToOpenRouter(history, { ...opts, noTools: true }));
   const models = [...new Set([GROQ_MODEL, "openai/gpt-oss-120b"])];
   let lastErr = null;
   for (const model of models) {
@@ -920,7 +959,7 @@ async function groqTurn(history, opts = {}) {
 }
 
 async function nvidiaTurn(history, opts = {}) {
-  const messages = flattenForPollinations(historyToOpenRouter(history, opts));
+  const messages = flattenForPollinations(historyToOpenRouter(history, { ...opts, noTools: true }));
   let lastErr = null;
   for (const key of NVIDIA_KEYS) {
     for (const model of NVIDIA_MODELS) {
@@ -1526,7 +1565,7 @@ async function cloudflareTurn(history, opts = {}) {
   const model = opts.model || (PROVIDER === "cloudflare" ? TEXT_MODEL : CLOUDFLARE_TEXT_MODEL);
   const body = {
     model,
-    messages: flattenForCloudflare(historyToOpenRouter(history, opts)),
+    messages: flattenForCloudflare(historyToOpenRouter(history, { ...opts, noTools: true })),
     temperature: 0.8,
     max_tokens: Number(process.env.MAX_TOKENS) || 4096,
   };
@@ -2191,12 +2230,12 @@ async function modelTurn(history, opts = {}, _retried = false) {
   history = boundHistory(history);
   const order =
     PROVIDER === "openrouter"
-      ? ["openrouter", "opencode", "gemini", "cloudflare", "groq", "nvidia", "pollinations"]
+      ? ["openrouter", "opencode", "gemini", "groq", "cloudflare", "nvidia", "pollinations"]
       : PROVIDER === "gemini"
         ? ["gemini", "openrouter", "opencode", "cloudflare", "groq", "nvidia", "pollinations"]
         : PROVIDER === "cloudflare"
           ? ["cloudflare", "openrouter", "opencode", "gemini", "groq", "nvidia", "pollinations"]
-          : ["openrouter", "opencode", "gemini", "cloudflare", "groq", "nvidia", "pollinations"];
+          : ["openrouter", "opencode", "gemini", "groq", "cloudflare", "nvidia", "pollinations"];
 
   let lastErr = null;
   let attempted = 0;
