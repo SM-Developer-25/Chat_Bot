@@ -2126,6 +2126,34 @@ async function searchWebDuckDuckGo(q) {
   throw lastErr || new Error("duckduckgo failed");
 }
 
+async function searchWebBing(q) {
+  const url = `https://www.bing.com/search?q=${encodeURIComponent(q)}&setlang=en&count=10`;
+  const res = await fetch(url, {
+    headers: {
+      "User-Agent": BROWSER_UA,
+      Accept: "text/html,application/xhtml+xml",
+      "Accept-Language": "en-US,en;q=0.9",
+    },
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!res.ok) throw new Error("bing: status " + res.status);
+  const html = await res.text();
+  const blocks = html.match(/<li class="b_algo"[\s\S]*?<\/li>/gi) || [];
+  const results = [];
+  for (const block of blocks.slice(0, 8)) {
+    const titleM = block.match(/<h2><a[^>]*>([\s\S]*?)<\/a>/i);
+    const hrefM = block.match(/<h2><a[^>]+href="([^"]+)"/i);
+    const snipM = block.match(/<p[^>]*>([\s\S]*?)<\/p>/i);
+    if (!titleM || !hrefM) continue;
+    const title = stripHtml(titleM[1]).slice(0, 160);
+    const snippet = snipM ? stripHtml(snipM[1]).slice(0, 280) : "";
+    const link = decodeBingUrl(hrefM[1]);
+    if (title && link) results.push({ title, url: link, snippet });
+  }
+  if (!results.length) throw new Error("bing: no results");
+  return results;
+}
+
 async function searchWeb(query) {
   const q = String(query || "").trim();
   if (!q) throw new Error("Empty search query.");
@@ -2135,53 +2163,148 @@ async function searchWeb(query) {
   // Engine 1: DuckDuckGo (most reliable for automated access)
   try {
     const results = await searchWebDuckDuckGo(q);
-      if (results.length) {
-        console.log("[search] duckduckgo ok count=" + results.length + " q=" + q.slice(0, 80));
-        return { status: "success", query: q, results, count: results.length, engine: "duckduckgo" };
-      }
-      errors.push("duckduckgo: no results");
+    if (results.length) {
+      console.log("[search] duckduckgo ok count=" + results.length + " q=" + q.slice(0, 80));
+      return { status: "success", query: q, results, count: results.length, engine: "duckduckgo" };
+    }
+    errors.push("duckduckgo: no results");
   } catch (err) {
     errors.push(`duckduckgo: ${err.message}`);
   }
 
   // Engine 2: Bing
   try {
-    const url = `https://www.bing.com/search?q=${encodeURIComponent(q)}&setlang=en&count=10`;
-    const res = await fetch(url, {
-      headers: {
-        "User-Agent": BROWSER_UA,
-        Accept: "text/html,application/xhtml+xml",
-        "Accept-Language": "en-US,en;q=0.9",
-      },
-      signal: AbortSignal.timeout(8000),
-    });
-    if (res.ok) {
-      const html = await res.text();
-      const blocks = html.match(/<li class="b_algo"[\s\S]*?<\/li>/gi) || [];
-      const results = [];
-      for (const block of blocks.slice(0, 8)) {
-        const titleM = block.match(/<h2><a[^>]*>([\s\S]*?)<\/a>/i);
-        const hrefM = block.match(/<h2><a[^>]+href="([^"]+)"/i);
-        const snipM = block.match(/<p[^>]*>([\s\S]*?)<\/p>/i);
-        if (!titleM || !hrefM) continue;
-        const title = stripHtml(titleM[1]).slice(0, 160);
-        const snippet = snipM ? stripHtml(snipM[1]).slice(0, 280) : "";
-        const link = decodeBingUrl(hrefM[1]);
-        if (title && link) results.push({ title, url: link, snippet });
-      }
-      if (results.length) {
-        console.log("[search] bing ok count=" + results.length + " q=" + q.slice(0, 80));
-        return { status: "success", query: q, results, count: results.length, engine: "bing" };
-      }
-      errors.push("bing: no results");
-    } else {
-      errors.push(`bing: status ${res.status}`);
-    }
+    const results = await searchWebBing(q);
+    console.log("[search] bing ok count=" + results.length + " q=" + q.slice(0, 80));
+    return { status: "success", query: q, results, count: results.length, engine: "bing" };
   } catch (err) {
-    errors.push(`bing: ${err.message}`);
+    errors.push(String(err.message));
   }
 
   throw new Error("No search results were returned (" + errors.join("; ") + "). Try a different query.");
+}
+
+// Runs BOTH engines in parallel and merges results (best coverage for the
+// server-side guaranteed pre-search that runs before any model turn).
+async function preSearchLive(query) {
+  const q = String(query || "").trim().replace(/\s+/g, " ").slice(0, 160);
+  if (!q) return [];
+  const [ddg, bing] = await Promise.allSettled([
+    searchWebDuckDuckGo(q),
+    searchWebBing(q),
+  ]);
+  const merged = [];
+  const seen = new Set();
+  const pools = [];
+  if (ddg.status === "fulfilled") pools.push(ddg.value);
+  if (bing.status === "fulfilled") pools.push(bing.value);
+  for (const pool of pools) {
+    for (const r of pool) {
+      const key = String(r.url || "").replace(/[?#].*$/, "");
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      merged.push(r);
+      if (merged.length >= 8) return merged;
+    }
+  }
+  return merged;
+}
+
+// ---- Server-side real-time guarantee -------------------------------------
+// The server, NOT the model, decides when a question needs live web data.
+// For those questions it searches itself and injects the results into the
+// user message before any provider (including no-tools ones like Cloudflare)
+// ever sees the conversation - so real-time answers do not depend on the
+// model choosing to call search_web.
+
+const REALTIME_STRONG_PATTERNS = [
+  /\b(news|latest|breaking|headlines|just in|recent(ly)?)\b/,
+  /\b(today|yesterday|tonight|this (week|month|year|morning|evening)|last (night|week|month|year)|right now|currently|at the moment|these days|as we speak)\b/,
+  /\b(elections?|exit polls?|by-?elections?|voting|ballot|manifesto|sworn in|inaugurat)\b/,
+  /\b(weather|forecast|temperature|rainfall?|humidity|cyclone|storm|heatwave)\b/,
+  /\b(live|scores?|standings|fixtures?|tournament|world cup|ipl|premier league|champions league)\b/,
+  /\b(bitcoin|ethereum|crypto|stock|stocks|shares?|share price|gold (rate|price)|petrol|diesel|dollar|rupee|interest rates?|inflation|gdp|market)\b/,
+  /\b(release date|released|launch(ed|es)?|upcoming|schedule|trailer|box office|premiere)\b/,
+  /\b(today'?s date|what day is|what'?s the date)\b/,
+];
+
+const REALTIME_OFFICE_PATTERN =
+  /\b(prime minister|president|chief minister|governor|mayor|cabinet|ministers?|ceo|chairman|chief justice|head coach|captain|speaker|officeholder|head of state|head of government)\b/;
+
+function isRealtimeQuery(text) {
+  const t = String(text || "").toLowerCase().trim();
+  if (!t || t.length > 800) return false;
+  // Pure date/day questions are answered directly from the system prompt date.
+  if (t.length < 70 && /^(what|whats|what's|tell me|give me|which)?\s*(is|was)?\s*(the\s*)?(today'?s?)?\s*(date|day)\b/.test(t) && !/\b(news|latest|weather|election|score|price)\b/.test(t)) {
+    return false;
+  }
+  for (const p of REALTIME_STRONG_PATTERNS) {
+    if (p.test(t)) return true;
+  }
+  // Officeholder questions: "who is the chief minister of X", "current PM of Y"
+  if (REALTIME_OFFICE_PATTERN.test(t) && /\b(who|what|which|current|now|today|right now|holds?|holder|20\d\d|of|in)\b/.test(t)) {
+    return true;
+  }
+  // "who is X now/current/latest" person questions
+  if (/\b(who|what)\s+(is|are)\b/.test(t) && /\b(current(ly)?|right now|now|today|latest|incumbent|20\d\d)\b/.test(t)) {
+    return true;
+  }
+  return false;
+}
+
+async function ensureLiveData(session) {
+  try {
+    const history = (session && session.history) || [];
+    const lastUser = [...history].reverse().find((h) => h && h.role === "user");
+    if (!lastUser || !Array.isArray(lastUser.parts)) return;
+
+    const userText = lastUser.parts
+      .filter((p) => p && p.type === "text")
+      .map((p) => p.text || "")
+      .join("\n");
+    if (!userText) return;
+
+    // Never inject twice into the same message (regenerate/retry flows).
+    if (lastUser.parts.some((p) => p && p.type === "text" && typeof p.text === "string" && p.text.startsWith("[LIVE WEB SEARCH"))) {
+      return;
+    }
+
+    if (!isRealtimeQuery(userText)) return;
+
+    const stamp = new Date().toISOString().replace("T", " ").slice(0, 19) + " UTC";
+    let block;
+    const t0 = Date.now();
+    try {
+      const results = await preSearchLive(userText);
+      if (results.length) {
+        block =
+          `[LIVE WEB SEARCH RESULTS — ${stamp}] The server searched the live web for this question automatically. ` +
+          `Answer PRIMARILY from these results, include a Sources section listing their URLs, and never state time-sensitive facts from memory:\n` +
+          results
+            .map((r, i) => `${i + 1}. ${r.title}\n   URL: ${r.url}\n   ${r.snippet || ""}`)
+            .join("\n");
+        console.log(`[search] pre-search injected ${results.length} results in ${Date.now() - t0}ms for: ${userText.slice(0, 80)}`);
+      } else {
+        block =
+          `[LIVE WEB SEARCH UNAVAILABLE — ${stamp}] Live web search failed for this question just now. ` +
+          `Do NOT state time-sensitive facts (politics, current officeholders, news, prices, scores, dates of recent events) from memory — ` +
+          `reply briefly that you could not verify current information right now and offer to retry shortly. ` +
+          `Today's date is at the top of your instructions; answer date questions from it. Non-time-sensitive questions may be answered normally.`;
+        console.log(`[search] pre-search returned NO results in ${Date.now() - t0}ms for: ${userText.slice(0, 80)}`);
+      }
+    } catch (err) {
+      block =
+        `[LIVE WEB SEARCH UNAVAILABLE — ${stamp}] Live web search failed (${String(err.message).slice(0, 120)}). ` +
+        `Do NOT state time-sensitive facts (politics, current officeholders, news, prices, scores, dates of recent events) from memory — ` +
+        `reply briefly that you could not verify current information right now and offer to retry shortly. ` +
+        `Today's date is at the top of your instructions; answer date questions from it. Non-time-sensitive questions may be answered normally.`;
+      console.log(`[search] pre-search error: ${String(err.message).slice(0, 150)}`);
+    }
+
+    lastUser.parts.push({ type: "text", text: block });
+  } catch (err) {
+    console.warn("[search] ensureLiveData failed:", String(err.message).slice(0, 150));
+  }
 }
 
 function isPrivateHost(hostname) {
@@ -2539,6 +2662,12 @@ async function runModelTurn(session, opts = {}) {
   let text = "";
   let usedTools = false;
   let usage = { input: 0, output: 0 };
+
+  // Server-side real-time guarantee: for time-sensitive questions the server
+  // searches the live web itself and injects results into the conversation
+  // BEFORE any model/provider runs - so the answer has real-time data no
+  // matter which provider answers or whether the model calls search_web.
+  await ensureLiveData(session);
 
   try {
     const MAX_TOOL_ROUNDS = 8;
