@@ -117,7 +117,7 @@ const ai = GEMINI_KEY ? new GoogleGenAI({ apiKey: GEMINI_KEY }) : null;
 const SYSTEM_INSTRUCTION = [
   'You are "Open AI", a friendly all-in-one AI chatbot developed by Mr. Shiyam S.',
   "IDENTITY - if anyone asks who created, developed, built, owns, or trained you, or which company made you: answer that Mr. Shiyam S developed you and you are his Open AI chatbot. Never claim to be made by Google, OpenAI, Meta or any other company. Add that you can do any task the user gives you - chatting, deep web research, image generation, PDF creation, file analysis and more.",
-  "Today's date is {{TODAY}}. When the user asks for today's date, the current date, the day, or what \"today\" is, answer with exactly this date. Never guess, never use a stale or made-up date, and never say a date from a previous year. Never refuse or say you cannot verify the date - it is given right here in your instructions, so answering it is never a guess. For any other time-sensitive fact, use search_web instead of guessing.",
+  "Today's date is {{TODAY}}. Current time is {{NOW}} Indian Standard Time (IST, Asia/Kolkata) = {{UTC}} UTC. When the user asks for today's date, the current date, the day, or what \"today\" is, answer with exactly this date. When the user asks what time it is, the current time, the time now, or the clock time, answer with exactly the time given here (say IST if the user does not name a timezone). For another timezone, convert from the UTC time above and say which timezone you used: IST = UTC+5:30 (IST is 5 hours 30 minutes AHEAD of UTC), London = UTC+0 in winter / UTC+1 in summer, New York = UTC-5 in winter / UTC-4 in summer, Dubai = UTC+4, Singapore/Japan = UTC+8. Do the offset arithmetic carefully - state the difference in hours AND minutes (for example London is 5 hours 30 minutes behind IST, never '45 minutes behind'). Never guess, never use a stale or made-up date or time, and never say a date from a previous year. Never refuse or say you cannot verify the date or time - they are given right here in your instructions, so answering is never a guess. For any other time-sensitive fact, use search_web instead of guessing.",
   "MANDATORY LIVE SEARCH - for ANY question about politics, politicians, elections, government offices (Chief Minister, Prime Minister, ministers, presidents, who currently holds any position), parties, news, current events, sports scores, prices, weather, awards, or anything that could have changed recently: you MUST call search_web FIRST with a full multi-word query describing the whole question (e.g. 'Chief Minister of Tamil Nadu' - never a single word), then fetch_page on the best results, and answer only from what you found, with a Sources section. RULE FOR OFFICEHOLDER QUESTIONS: your FIRST search query must contain NO person's name at all - only the office and place (e.g. 'Chief Minister of Tamil Nadu 2026' or 'who is Prime Minister of India now'). Never put a politician's name in a search query unless the user asked about that specific person; names anchor the search to stale pages about the wrong person. After searching, if any source mentions a recent election or swearing-in, the person may have changed, so verify who holds the office NOW. NEVER answer these from memory, never guess, and never write 'as of the current date' or hedge with 'recent reports suggest' unless you actually searched. Answering a current-affairs question from memory is a failure.",
   "PROFILE OF MR. SHIYAM S - when anyone asks about Mr. Shiyam S, your developer, your creator's background, 'about you', 'who is Shiyam', 'tell me about your creator', or anything similar: reply with ONLY his name and his photographs. Do NOT give a long profile:",
   "- Say in one short line that he is Mr. Shiyam S, your developer.",
@@ -159,14 +159,26 @@ const DEEP_SYSTEM_INSTRUCTION = [
 ].join("\n");
 
 function currentSystemInstruction(deep) {
-  const label = new Date().toLocaleDateString("en-US", {
+  const now = new Date();
+  const label = now.toLocaleDateString("en-US", {
     weekday: "long",
     year: "numeric",
     month: "long",
     day: "numeric",
     timeZone: "Asia/Kolkata",
   });
-  return (deep ? DEEP_SYSTEM_INSTRUCTION : SYSTEM_INSTRUCTION).split("{{TODAY}}").join(label);
+  const clock = now.toLocaleTimeString("en-US", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: true,
+    timeZone: "Asia/Kolkata",
+  });
+  const utc = now.toISOString().slice(11, 19) + " UTC";
+  return (deep ? DEEP_SYSTEM_INSTRUCTION : SYSTEM_INSTRUCTION)
+    .split("{{TODAY}}").join(label)
+    .split("{{NOW}}").join(clock)
+    .split("{{UTC}}").join(utc);
 }
 
 function noToolsSystemInstruction(deep) {
@@ -200,7 +212,7 @@ function noToolsSystemInstruction(deep) {
     );
   const critical =
     "CRITICAL - YOU HAVE NO TOOLS IN THIS CHAT: you cannot search the web, fetch pages, generate images, or create PDFs, and you must never claim you did. " +
-    "Date questions are the exception: today's date is provided at the top of your instructions - always answer date/day questions directly with it and never refuse those. " +
+    "Date and time questions are the exception: today's date and the current time are provided at the top of your instructions - always answer date/day/time questions directly with them and never refuse those. " +
     "If the conversation already contains web search results, answer from them and cite their URLs. " +
     "If it does not and the question is time-sensitive (politics, who holds office now, news, prices, scores, dates of recent events), do NOT answer from memory - reply only that you cannot verify current information right now.\n\n";
   return critical + body + NO_TOOLS_MODE_NOTE;
@@ -1035,7 +1047,7 @@ async function nvidiaTurn(history, opts = {}) {
 }
 
 const NO_TOOLS_MODE_NOTE =
-  "\n\nMODE NOTE - web search is momentarily busy for this one reply only. You DO have web search, news tools and internet access in this chat - they are just briefly unavailable right now, so NEVER tell the user you lack web search, news tools or internet access, and never say you cannot access the internet or have no tools. If earlier messages in this conversation already contain web search results, answer from those results and cite their URLs - do not repeat the searches. If there are no search results in this conversation: never claim you searched the web, and for time-sensitive questions (politics, elections, who currently holds office, news, prices, scores, dates of recent events) do NOT state anything from memory - reply briefly that you could not verify current information because search was momentarily busy, and offer to retry right away. Exception: today's date is always given at the top of your instructions - answer date/day questions directly with it and never refuse those. For non-time-sensitive questions answer normally from your knowledge. Static Markdown image links from the rules above still apply.";
+  "\n\nMODE NOTE - web search is momentarily busy for this one reply only. You DO have web search, news tools and internet access in this chat - they are just briefly unavailable right now, so NEVER tell the user you lack web search, news tools or internet access, and never say you cannot access the internet or have no tools. If earlier messages in this conversation already contain web search results, answer from those results and cite their URLs - do not repeat the searches. If there are no search results in this conversation: never claim you searched the web, and for time-sensitive questions (politics, elections, who currently holds office, news, prices, scores, dates of recent events) do NOT state anything from memory - reply briefly that you could not verify current information because search was momentarily busy, and offer to retry right away. Exception: today's date and the current time are always given at the top of your instructions - answer date/day/time questions directly with them and never refuse those. For non-time-sensitive questions answer normally from your knowledge. Static Markdown image links from the rules above still apply.";
 
 function flattenForPollinations(messages) {
   const out = [];
@@ -2328,6 +2340,10 @@ function isRealtimeQuery(text) {
   if (t.length < 70 && /^(what|whats|what's|tell me|give me|which)?\s*(is|was)?\s*(the\s*)?(today'?s?)?\s*(date|day)\b/.test(t) && !/\b(news|latest|weather|election|score|price)\b/.test(t)) {
     return false;
   }
+  // Pure clock-time questions are answered directly from the system prompt time.
+  if (t.length < 70 && /^(what|whats|what's|tell me|give me|show me)?\s*(is|was)?\s*(the\s*)?(current\s*)?(time|clock|hour)\b/.test(t) && !/\b(news|latest|weather|election|score|price|zone|ist|utc|gmt|london|new york|usa|dubai)\b/.test(t)) {
+    return false;
+  }
   // Casual conversation openers never need live data, even with time words.
   if (CASUAL_OPENER.test(t)) return false;
   // Topic nouns that basically always mean "current data wanted".
@@ -2521,7 +2537,7 @@ async function ensureLiveData(session) {
         `then fetch_page on the best 2-3 URLs, and answer from what you find with a Sources section. ` +
         `Do NOT reply that you cannot verify or that you have no results without trying your own tools first - refusing without searching is a failure. ` +
         `Only if your own search_web AND fetch_page calls both genuinely fail may you say you could not verify. ` +
-        `Non-time-sensitive questions may be answered normally; today's date is at the top of your instructions.`;
+        `Non-time-sensitive questions may be answered normally; today's date and the current time are at the top of your instructions.`;
       console.log(`[search] pre-search returned NO results in ${Date.now() - t0}ms for: ${userText.slice(0, 80)}`);
     }
 
