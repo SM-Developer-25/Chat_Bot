@@ -129,7 +129,7 @@ const SYSTEM_INSTRUCTION = [
   "![Mr. Shiyam S - Editorial Portrait](/shiyam/shiyam-chair.jpg)",
   "You may also mention the images are downloadable by opening the links. For the Open AI brand logo use /logo as described above.",
   "You can hold normal conversations, analyze files the user attaches, find images on the web, generate artwork, export content as downloadable PDFs, and search the live web. You perform all of these through your tools - never say you cannot access the internet.",
-  "Always answer in Markdown (headings, lists, bold, code blocks, tables where helpful). Be clear, accurate, and reasonably concise.",
+  "Always answer in Markdown (headings, lists, bold, code blocks, tables where helpful). Be clear and accurate. Answer EVERY part of the question - if the user asks multiple things, answer all of them in order; never skip or ignore part of a question. Give complete, thorough answers with the details the question asks for - completeness over brevity (only be brief when the user explicitly asks for a short answer). Start with the direct answer, then support it with details. If the question is about a fact, double-check your evidence before answering.",
   "DEEP RESEARCH PROTOCOL - follow this every time a question needs facts, freshness, verification, or the user says search/find/research/look up/best/top/who/what/when/why/how/compare/review/price/news/latest:",
   "1) ALWAYS start by calling search_web with a concise, specific query. Never answer purely from memory when the user asked you to search or the topic can be outdated.",
   "2) In the NEXT step, call fetch_page on the 2-4 most relevant and trustworthy result URLs AT THE SAME TIME (multiple tool calls in one turn) so you read the actual page content, not just snippets.",
@@ -861,6 +861,12 @@ function extractText(content) {
   return "";
 }
 
+// Lower temperature for factual/live-search turns = more accurate answers.
+// Accuracy first: 0.5 when the server injected live web evidence, 0.7 otherwise.
+function tempFor(opts) {
+  return opts && opts.factual ? 0.5 : 0.7;
+}
+
 async function geminiTurn(history, opts = {}) {
   const resp = await ai.models.generateContent({
     model: opts.model || (String(TEXT_MODEL).startsWith("gemini") ? TEXT_MODEL : GEMINI_TEXT_MODEL),
@@ -870,7 +876,8 @@ async function geminiTurn(history, opts = {}) {
         ? noToolsSystemInstruction(Boolean(opts.deep))
         : currentSystemInstruction(Boolean(opts.deep)),
       tools: opts.noTools ? undefined : GEMINI_TOOLS,
-      temperature: 0.8,
+      temperature: tempFor(opts),
+      maxOutputTokens: Number(process.env.MAX_TOKENS) || 8192,
     },
   });
 
@@ -889,7 +896,9 @@ async function geminiTurn(history, opts = {}) {
       usage,
     };
   }
-  return { text: String(resp.text || ""), toolCalls: [], usage };
+  const geminiFinish = resp.candidates && resp.candidates[0] && resp.candidates[0].finishReason;
+  const finishReason = geminiFinish === "MAX_TOKENS" ? "length" : geminiFinish ? "stop" : null;
+  return { text: String(resp.text || ""), toolCalls: [], finishReason, usage };
 }
 
 async function groqTurn(history, opts = {}) {
@@ -911,8 +920,8 @@ async function groqTurn(history, opts = {}) {
         const body = {
           model,
           messages: buildMessages(),
-          temperature: 0.8,
-          max_tokens: Number(process.env.MAX_TOKENS) || 4096,
+          temperature: tempFor(opts),
+          max_tokens: Number(process.env.MAX_TOKENS) || 8192,
         };
         if (useTools) body.tools = OPENROUTER_TOOLS;
         resp = await fetch(`${GROQ_BASE}/chat/completions`, {
@@ -927,11 +936,12 @@ async function groqTurn(history, opts = {}) {
       const data = await resp.json().catch(() => ({}));
       if (resp.ok) {
         const message = (data.choices && data.choices[0] && data.choices[0].message) || {};
+        const finishReason = data.choices && data.choices[0] && data.choices[0].finish_reason;
         if (useTools) {
           const parsed = parseOpenAiToolMessage(message);
-          return { text: parsed.text, toolCalls: parsed.toolCalls, usage: normalizeUsage(data.usage) };
+          return { text: parsed.text, toolCalls: parsed.toolCalls, finishReason, usage: normalizeUsage(data.usage) };
         }
-        return { text: extractText(message.content), toolCalls: [], usage: normalizeUsage(data.usage) };
+        return { text: extractText(message.content), toolCalls: [], finishReason, usage: normalizeUsage(data.usage) };
       }
       const msg = (data.error && data.error.message) || `Groq request failed with status ${resp.status}`;
       lastErr = new Error(msg);
@@ -985,8 +995,8 @@ async function nvidiaTurn(history, opts = {}) {
         const body = {
           model,
           messages: buildMessages(),
-          temperature: 0.8,
-          max_tokens: Number(process.env.MAX_TOKENS) || 4096,
+          temperature: tempFor(opts),
+          max_tokens: Number(process.env.MAX_TOKENS) || 8192,
           stream: false,
         };
         if (useTools) body.tools = OPENROUTER_TOOLS;
@@ -1016,8 +1026,9 @@ async function nvidiaTurn(history, opts = {}) {
         break;
       }
       const message = (data.choices && data.choices[0] && data.choices[0].message) || {};
+      const finishReason = data.choices && data.choices[0] && data.choices[0].finish_reason;
       const parsed = parseOpenAiToolMessage(message);
-      return { text: parsed.text, toolCalls: parsed.toolCalls, usage: normalizeUsage(data.usage) };
+      return { text: parsed.text, toolCalls: parsed.toolCalls, finishReason, usage: normalizeUsage(data.usage) };
     }
   }
   throw lastErr || new Error("Nvidia request failed.");
@@ -1190,7 +1201,8 @@ async function pollinationsTryOnce(route, body, flattened) {
   const data = await res.json().catch(() => ({}));
   const message = (data.choices && data.choices[0] && data.choices[0].message) || {};
   const text = extractText(message.content);
-  if (text) return { text, toolCalls: [], usage: normalizeUsage(data.usage) };
+  const finishReason = data.choices && data.choices[0] && data.choices[0].finish_reason;
+  if (text) return { text, toolCalls: [], finishReason, usage: normalizeUsage(data.usage) };
   throw new Error("The free AI service returned an empty reply.");
 }
 
@@ -1199,8 +1211,8 @@ async function pollinationsTurn(history, opts = {}) {
   const body = {
     model: process.env.POLLINATIONS_MODEL || "openai",
     messages: flattened,
-    temperature: 0.8,
-    max_tokens: Number(process.env.MAX_TOKENS) || 4096,
+    temperature: tempFor(opts),
+    max_tokens: Number(process.env.MAX_TOKENS) || 8192,
   };
   const budget = {};
   const routes = ["/openai/v1/chat/completions", "/v1/chat/completions", "/openai"];
@@ -1380,19 +1392,20 @@ async function openRouterTurn(history, opts = {}) {
       const body = {
         model,
         messages,
-        temperature: 0.8,
-        max_tokens: Number(process.env.MAX_TOKENS) || 4096,
+        temperature: tempFor(opts),
+        max_tokens: Number(process.env.MAX_TOKENS) || 8192,
       };
       if (!noTools) body.tools = OPENROUTER_TOOLS;
       if (opts.onDelta) {
         body.stream = true;
         const res = await openRouterRequest("/chat/completions", body, 0, true);
-        const { text, toolCalls } = await readOpenAiStream(res, opts.onDelta);
-        return { text, toolCalls, usage: null };
+        const { text, toolCalls, finishReason } = await readOpenAiStream(res, opts.onDelta);
+        return { text, toolCalls, finishReason, usage: null };
       }
       const data = await openRouterRequest("/chat/completions", body);
       const message = (data.choices && data.choices[0] && data.choices[0].message) || {};
-      return { ...parseOpenAiToolMessage(message), usage: data.usage };
+      const finishReason = data.choices && data.choices[0] && data.choices[0].finish_reason;
+      return { ...parseOpenAiToolMessage(message), finishReason, usage: data.usage };
     } catch (err) {
       lastErr = err;
       if (opts.onReset) {
@@ -1439,13 +1452,14 @@ async function openCodeTurn(history, opts = {}) {
       const body = {
         model,
         messages,
-        temperature: 0.8,
-        max_tokens: Number(process.env.MAX_TOKENS) || 4096,
+        temperature: tempFor(opts),
+        max_tokens: Number(process.env.MAX_TOKENS) || 8192,
       };
       if (!noTools) body.tools = OPENROUTER_TOOLS;
       const data = await openCodeRequest("/chat/completions", body);
       const message = (data.choices && data.choices[0] && data.choices[0].message) || {};
-      return { ...parseOpenAiToolMessage(message), usage: data.usage };
+      const finishReason = data.choices && data.choices[0] && data.choices[0].finish_reason;
+      return { ...parseOpenAiToolMessage(message), finishReason, usage: data.usage };
     } catch (err) {
       lastErr = err;
       if (err.status === 400 && !noTools) {
@@ -1519,6 +1533,7 @@ async function readOpenAiStream(res, onDelta) {
   const decoder = new TextDecoder();
   let buf = "";
   let full = "";
+  let finishReason = null;
   const tcAcc = new Map();
 
   const handleLine = (line) => {
@@ -1538,6 +1553,7 @@ async function readOpenAiStream(res, onDelta) {
       throw err;
     }
     const ch = j.choices && j.choices[0];
+    if (ch && ch.finish_reason) finishReason = ch.finish_reason;
     const d = ch && ch.delta;
     if (!d) return;
     if (typeof d.content === "string" && d.content) {
@@ -1588,7 +1604,7 @@ async function readOpenAiStream(res, onDelta) {
       return { id: c.id || newId(), name: c.name || "", args };
     });
 
-  return { text: full, toolCalls };
+  return { text: full, toolCalls, finishReason };
 }
 
 async function cloudflareTurn(history, opts = {}) {
@@ -1601,19 +1617,20 @@ async function cloudflareTurn(history, opts = {}) {
     messages: hasImage
       ? historyToOpenRouter(history, { ...opts, noTools: true })
       : flattenForCloudflare(historyToOpenRouter(history, { ...opts, noTools: true })),
-    temperature: 0.8,
-    max_tokens: Number(process.env.MAX_TOKENS) || 4096,
+    temperature: tempFor(opts),
+    max_tokens: Number(process.env.MAX_TOKENS) || 8192,
   };
   if (opts.onDelta) {
     body.stream = true;
     const res = await cloudflareRequest("/v1/chat/completions", body, true);
-    const { text, toolCalls } = await readOpenAiStream(res, opts.onDelta);
-    return { text, toolCalls, usage: null };
+    const { text, toolCalls, finishReason } = await readOpenAiStream(res, opts.onDelta);
+    return { text, toolCalls, finishReason, usage: null };
   }
   try {
     const data = await cloudflareRequest("/v1/chat/completions", body);
     const message = (data.choices && data.choices[0] && data.choices[0].message) || {};
-    return { ...parseOpenAiToolMessage(message), usage: data.usage || (data.result && data.result.usage) };
+    const finishReason = data.choices && data.choices[0] && data.choices[0].finish_reason;
+    return { ...parseOpenAiToolMessage(message), finishReason, usage: data.usage || (data.result && data.result.usage) };
   } catch (err) {
     throw err;
   }
@@ -2085,6 +2102,40 @@ function parseDuckDuckGoHtml(html) {
   return results;
 }
 
+// Tavily search API - primary engine. Returns real result content (not scraped HTML),
+// which is what makes officeholder/current-affairs answers reliable.
+async function searchWebTavily(q, opts = {}) {
+  const key = String(process.env.TAVILY_API_KEY || "").trim();
+  if (!key) throw new Error("tavily: no API key");
+  const depth = opts.advanced ? "advanced" : "basic";
+  const res = await fetch("https://api.tavily.com/search", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+    body: JSON.stringify({
+      query: q,
+      max_results: 8,
+      search_depth: depth,
+      include_answer: false,
+      include_raw_content: false,
+    }),
+    signal: AbortSignal.timeout(12000),
+  });
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    throw new Error(`tavily: status ${res.status} ${body.slice(0, 120)}`);
+  }
+  const data = await res.json().catch(() => ({}));
+  const results = (Array.isArray(data.results) ? data.results : [])
+    .map((r) => ({
+      title: String(r.title || "").slice(0, 200),
+      url: String(r.url || ""),
+      snippet: String(r.content || r.snippet || "").slice(0, 400),
+    }))
+    .filter((r) => r.title && /^https?:\/\//.test(r.url));
+  if (!results.length) throw new Error("tavily: no results");
+  return results;
+}
+
 async function searchWebDuckDuckGo(q) {
   const headers = {
     "User-Agent": BROWSER_UA,
@@ -2166,7 +2217,31 @@ async function searchWeb(query) {
 
   const errors = [];
 
-  // Engine 1: DuckDuckGo (most reliable for automated access)
+  // Engine 1: Tavily (real search API with result content - most accurate)
+  if (String(process.env.TAVILY_API_KEY || "").trim()) {
+    try {
+      const results = await searchWebTavily(q);
+      if (results.length) {
+        console.log("[search] tavily ok count=" + results.length + " q=" + q.slice(0, 80));
+        return { status: "success", query: q, results, count: results.length, engine: "tavily" };
+      }
+      errors.push("tavily: no results");
+    } catch (err) {
+      errors.push(`tavily: ${err.message}`);
+      // One advanced-depth retry before falling back
+      try {
+        const results = await searchWebTavily(q, { advanced: true });
+        if (results.length) {
+          console.log("[search] tavily advanced ok count=" + results.length + " q=" + q.slice(0, 80));
+          return { status: "success", query: q, results, count: results.length, engine: "tavily" };
+        }
+      } catch (err2) {
+        errors.push(`tavily-advanced: ${err2.message}`);
+      }
+    }
+  }
+
+  // Engine 2: DuckDuckGo (most reliable for automated access)
   try {
     const results = await searchWebDuckDuckGo(q);
     if (results.length) {
@@ -2178,7 +2253,7 @@ async function searchWeb(query) {
     errors.push(`duckduckgo: ${err.message}`);
   }
 
-  // Engine 2: Bing
+  // Engine 3: Bing
   try {
     const results = await searchWebBing(q);
     console.log("[search] bing ok count=" + results.length + " q=" + q.slice(0, 80));
@@ -2190,20 +2265,20 @@ async function searchWeb(query) {
   throw new Error("No search results were returned (" + errors.join("; ") + "). Try a different query.");
 }
 
-// Runs BOTH engines in parallel and merges results (best coverage for the
-// server-side guaranteed pre-search that runs before any model turn).
+// Runs Tavily + BOTH scraped engines in parallel and merges results (best
+// coverage for the server-side guaranteed pre-search before any model turn).
 async function preSearchLive(query) {
   const q = String(query || "").trim().replace(/\s+/g, " ").slice(0, 160);
   if (!q) return [];
-  const [ddg, bing] = await Promise.allSettled([
-    searchWebDuckDuckGo(q),
-    searchWebBing(q),
-  ]);
+  const engines = [searchWebDuckDuckGo(q), searchWebBing(q)];
+  if (String(process.env.TAVILY_API_KEY || "").trim()) engines.unshift(searchWebTavily(q));
+  const settled = await Promise.allSettled(engines);
   const merged = [];
   const seen = new Set();
   const pools = [];
-  if (ddg.status === "fulfilled") pools.push(ddg.value);
-  if (bing.status === "fulfilled") pools.push(bing.value);
+  for (const s of settled) {
+    if (s.status === "fulfilled") pools.push(s.value);
+  }
   for (const pool of pools) {
     for (const r of pool) {
       const key = String(r.url || "").replace(/[?#].*$/, "");
@@ -2230,6 +2305,8 @@ const REALTIME_TOPIC_PATTERNS = [
   /\b(bitcoin|ethereum|crypto|stocks?|share price|gold (rate|price)|petrol|diesel|interest rates?|inflation|gdp)\b/,
   /\b(prices?|release date|box office|premiere)\b/,
   /\b(standings|fixtures?|world cup|ipl|premier league|champions league)\b/,
+  /\b(winners?|results?|appointed|resigned|removed|dismissed|fired|banned|approved|launched|record|rankings?)\b/,
+  /\b(current|currently|right now|as of|this week|this month)\b/,
 ];
 
 const REALTIME_OFFICE_PATTERN =
@@ -2268,6 +2345,107 @@ function isRealtimeQuery(text) {
   return false;
 }
 
+const STOPWORDS = new Set(
+  "a an the is are was were be been being do does did of in on at to for from by with and or who whom whose what which when where why how now current currently today yesterday this that it its as as-of about into over under please tell give show me my your their his her holds holder office".split(" ")
+);
+
+function significantWords(text) {
+  return String(text || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !STOPWORDS.has(w));
+}
+
+// Officeholder questions get a canonical, NAME-FREE query built by the server.
+// The model is never trusted to build this query - name-anchored queries
+// (e.g. "MK Stalin Tamil Nadu Chief Minister") return stale pages about the
+// wrong person, which is exactly how the wrong-Chief-Minister answer happened.
+function isOfficeholderQuery(text) {
+  return REALTIME_OFFICE_PATTERN.test(String(text || "").toLowerCase());
+}
+
+function buildCanonicalQueries(userText) {
+  const raw = String(userText || "")
+    .replace(/[?#!.]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 200);
+  const lower = raw.toLowerCase();
+  const year = new Date().getFullYear();
+  const queries = [];
+
+  const officeM = raw.match(REALTIME_OFFICE_PATTERN);
+  const office = officeM ? officeM[0].trim() : "";
+  let place = "";
+  if (office) {
+    const idx = lower.indexOf(office.toLowerCase());
+    const after = raw.slice(idx + office.length);
+    const placeM =
+      after.match(/^\s+(?:of|in|for)\s+([a-zA-Z\s]{2,45}?)(?:\s+(?:now|today|currently|current|this|in|20\d\d|please|$))/) ||
+      after.match(/^\s+(?:of|in|for)\s+(.+)$/);
+    if (placeM) place = placeM[1].replace(/\s+/g, " ").trim();
+  }
+
+  if (office && place) {
+    queries.push(`${office} of ${place} ${year}`);
+    queries.push(`who is ${office} of ${place} now`);
+    queries.push(`${office} ${place} current`);
+  } else if (office) {
+    queries.push(`${office} ${year} current`);
+    queries.push(`who is the ${office} now`);
+  }
+  // Last angle: the user's own words (usually already name-free) + year
+  queries.push(`${raw} ${year}`);
+  if (!office) queries.push(`current ${raw}`);
+
+  // De-dupe while preserving order
+  const seen = new Set();
+  return queries.filter((q) => {
+    const k = q.toLowerCase();
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  }).slice(0, 4);
+}
+
+// Drops junk results (zero keyword overlap with the office/place being asked
+// about) so irrelevant pages like "Ilim Learning Sanctuary" never reach the model.
+function filterRelevant(results, keywords) {
+  if (!Array.isArray(results) || !results.length) return [];
+  if (!keywords.length) return results.slice(0, 8);
+  const scored = results.map((r) => {
+    const hay = (String(r.title || "") + " " + String(r.snippet || "")).toLowerCase();
+    let hits = 0;
+    for (const k of keywords) if (hay.includes(k)) hits++;
+    return { r, score: hits / keywords.length };
+  });
+  const good = scored.filter((s) => s.score >= 0.34).map((s) => s.r);
+  if (good.length) return good.slice(0, 8);
+  // Nothing clearly relevant - keep the top results rather than nothing
+  return results.slice(0, 6);
+}
+
+// Fetches the top pages so the model reads REAL page content (who holds the
+// office NOW) instead of 220-char snippets. Hard time-capped.
+async function fetchTopPages(results, maxPages = 2, capMs = 12000) {
+  const picks = (Array.isArray(results) ? results : []).slice(0, maxPages);
+  if (!picks.length) return [];
+  const pages = [];
+  const tasks = picks.map((r) =>
+    fetchPage(r.url)
+      .then((p) => {
+        if (p && p.status === "success" && p.text && p.text.length > 200) pages.push(p);
+      })
+      .catch(() => {})
+  );
+  await Promise.race([
+    Promise.allSettled(tasks),
+    new Promise((r) => setTimeout(r, capMs)),
+  ]);
+  return pages;
+}
+
 async function ensureLiveData(session) {
   try {
     const history = (session && session.history) || [];
@@ -2288,35 +2466,63 @@ async function ensureLiveData(session) {
     if (!isRealtimeQuery(userText)) return;
 
     const stamp = new Date().toISOString().replace("T", " ").slice(0, 19) + " UTC";
-    let block;
     const t0 = Date.now();
-    try {
-      const results = await preSearchLive(userText);
-      if (results.length) {
-        block =
-          `[LIVE WEB SEARCH RESULTS — ${stamp}] The server pre-fetched live web results relevant to this message. ` +
-          `If the user's question needs current or real-time information, answer PRIMARILY from these results and include a Sources section listing their URLs; ` +
-          `if the question does not need current information, ignore these results and reply normally. ` +
-          `Never state time-sensitive facts from memory when these results are present:\n` +
-          results
-            .map((r, i) => `${i + 1}. ${r.title}\n   URL: ${r.url}\n   ${r.snippet || ""}`)
-            .join("\n");
-        console.log(`[search] pre-search injected ${results.length} results in ${Date.now() - t0}ms for: ${userText.slice(0, 80)}`);
-      } else {
-        block =
-          `[LIVE WEB SEARCH UNAVAILABLE — ${stamp}] Live web search failed for this question just now. ` +
-          `Do NOT state time-sensitive facts (politics, current officeholders, news, prices, scores, dates of recent events) from memory — ` +
-          `reply briefly that you could not verify current information right now and offer to retry shortly. ` +
-          `Today's date is at the top of your instructions; answer date questions from it. Non-time-sensitive questions may be answered normally.`;
-        console.log(`[search] pre-search returned NO results in ${Date.now() - t0}ms for: ${userText.slice(0, 80)}`);
+    const office = isOfficeholderQuery(userText);
+    const keywords = significantWords(office ? userText + " " + (userText.match(REALTIME_OFFICE_PATTERN) || [""]).join(" ") : userText);
+    const queries = buildCanonicalQueries(userText);
+
+    // Multi-angle search: try up to 3 query angles, keep the first that
+    // returns relevant results. Name-free canonical queries come first.
+    // Hard cap: live-search never eats more than ~20s of the request budget.
+    const searchDeadline = Date.now() + 20000;
+    let results = [];
+    let usedQuery = "";
+    let searchErr = null;
+    for (const q of queries.slice(0, 3)) {
+      if (Date.now() > searchDeadline) break;
+      try {
+        const found = filterRelevant(await preSearchLive(q), keywords);
+        if (found.length) {
+          results = found;
+          usedQuery = q;
+          break;
+        }
+      } catch (err) {
+        searchErr = err;
       }
-    } catch (err) {
+    }
+
+    let block;
+    if (results.length) {
+      // Fetch real page content for the best results (officeholder: always).
+      const remaining = Math.max(4000, searchDeadline - Date.now());
+      const pages = await fetchTopPages(results, office ? 2 : 1, Math.min(office ? 14000 : 9000, remaining));
+      const pageSections = pages
+        .map((p, i) => `--- PAGE ${i + 1}: ${p.url} ---\n${String(p.text).slice(0, 2500)}`)
+        .join("\n\n");
+
       block =
-        `[LIVE WEB SEARCH UNAVAILABLE — ${stamp}] Live web search failed (${String(err.message).slice(0, 120)}). ` +
-        `Do NOT state time-sensitive facts (politics, current officeholders, news, prices, scores, dates of recent events) from memory — ` +
-        `reply briefly that you could not verify current information right now and offer to retry shortly. ` +
-        `Today's date is at the top of your instructions; answer date questions from it. Non-time-sensitive questions may be answered normally.`;
-      console.log(`[search] pre-search error: ${String(err.message).slice(0, 150)}`);
+        `[LIVE WEB SEARCH RESULTS — ${stamp}] The server pre-fetched live web results for this message (query: "${usedQuery}"). ` +
+        `Answer PRIMARILY from the content below and include a Sources section listing the URLs you used.\n` +
+        `RULES:\n` +
+        `- For officeholder questions (who holds an office NOW): the answer MUST be the person named as the current officeholder in the page content below. Never answer from memory.\n` +
+        `- State the direct answer first, then the key details.\n` +
+        `- If the pages disagree, prefer the most recent one.\n` +
+        `- If these results do not answer the question, call search_web yourself with a refined multi-word query (NO person names in officeholder queries) and fetch_page on the best URLs, then answer from what you find. Never reply that you cannot verify while your tools work.\n` +
+        `RESULTS:\n` +
+        results.map((r, i) => `${i + 1}. ${r.title}\n   URL: ${r.url}\n   ${r.snippet || ""}`).join("\n") +
+        (pageSections ? `\n\nPAGE CONTENT:\n${pageSections}` : "");
+      console.log(`[search] pre-search injected ${results.length} results + ${pages.length} pages in ${Date.now() - t0}ms for: ${userText.slice(0, 80)}`);
+    } else {
+      block =
+        `[LIVE WEB SEARCH INSUFFICIENT — ${stamp}] The server's pre-search found no useful results just now` +
+        `${searchErr ? ` (${String(searchErr.message).slice(0, 100)})` : ""}. ` +
+        `You MUST search yourself right now: call search_web with a refined multi-word query (for officeholder questions use ONLY the office and place, never a person's name), ` +
+        `then fetch_page on the best 2-3 URLs, and answer from what you find with a Sources section. ` +
+        `Do NOT reply that you cannot verify or that you have no results without trying your own tools first - refusing without searching is a failure. ` +
+        `Only if your own search_web AND fetch_page calls both genuinely fail may you say you could not verify. ` +
+        `Non-time-sensitive questions may be answered normally; today's date is at the top of your instructions.`;
+      console.log(`[search] pre-search returned NO results in ${Date.now() - t0}ms for: ${userText.slice(0, 80)}`);
     }
 
     lastUser.parts.push({ type: "text", text: block });
@@ -2417,7 +2623,19 @@ async function fetchPage(rawUrl) {
   return { status: "success", url: parsed.href, title: "", text, chars: text.length };
 }
 
-async function executeTool(call, artifacts) {
+// The model must never build its own query for officeholder questions - a
+// name-anchored query ("MK Stalin Tamil Nadu Chief Minister") returns stale
+// pages about the wrong person. The server forces a name-free canonical query.
+function sanitizeSearchQuery(query, userText) {
+  const q = String(query || "").trim();
+  if (!isOfficeholderQuery(userText)) return q;
+  const canonical = buildCanonicalQueries(userText)[0];
+  if (!canonical) return q;
+  console.log(`[search] officeholder query sanitized: "${q.slice(0, 80)}" -> "${canonical}"`);
+  return canonical;
+}
+
+async function executeTool(call, artifacts, ctx = {}) {
   const name = call.name;
   const args = call.args || {};
 
@@ -2442,7 +2660,7 @@ async function executeTool(call, artifacts) {
   }
 
   if (name === "search_web") {
-    return await searchWeb(args.query);
+    return await searchWeb(sanitizeSearchQuery(args.query, ctx.userText || ""));
   }
 
   if (name === "search_images") {
@@ -2594,6 +2812,10 @@ async function modelTurn(history, opts = {}, _retried = false) {
     console.log(`[chat] trying provider ${p}`);
     attempted++;
     try {
+      // Cap every provider attempt by the remaining request deadline so a slow
+      // provider can never push the request past Vercel's 60s kill.
+      const remaining = opts.deadline ? opts.deadline - Date.now() : Infinity;
+      const cap = (ms) => Math.max(4000, Math.min(ms, remaining));
       const turn =
         p === "openrouter"
           ? await openRouterTurn(history, opts)
@@ -2604,10 +2826,10 @@ async function modelTurn(history, opts = {}, _retried = false) {
               : p === "pollinations"
                 ? await pollinationsTurn(history, opts)
                 : p === "groq"
-                  ? await withTimeout(groqTurn(history, opts), 30000, "groq")
+                  ? await withTimeout(groqTurn(history, opts), cap(30000), "groq")
                   : p === "nvidia"
-                    ? await withTimeout(nvidiaTurn(history, opts), hasImage ? 45000 : 25000, "nvidia")
-                    : await withTimeout(geminiTurn(history, opts), opts.deep || hasImage ? 30000 : 15000, "gemini");
+                    ? await withTimeout(nvidiaTurn(history, opts), cap(hasImage ? 45000 : 25000), "nvidia")
+                    : await withTimeout(geminiTurn(history, opts), cap(opts.deep || hasImage ? 45000 : 40000), "gemini");
       if (!turn || (!String(turn.text || "").trim() && !(turn.toolCalls && turn.toolCalls.length))) {
         throw new Error("empty response");
       }
@@ -2698,15 +2920,27 @@ async function runModelTurn(session, opts = {}) {
   let usedTools = false;
   let usage = { input: 0, output: 0 };
 
+  // Deadline starts BEFORE live-search so the total stays under Vercel's 60s kill.
+  const deadline = Date.now() + (opts.deep ? 52000 : 45000);
+  opts.deadline = deadline;
+
   // Server-side real-time guarantee: for time-sensitive questions the server
   // searches the live web itself and injects results into the conversation
   // BEFORE any model/provider runs - so the answer has real-time data no
   // matter which provider answers or whether the model calls search_web.
   await ensureLiveData(session);
 
+  const userText = (session.history || [])
+    .filter((h) => h && h.role === "user" && Array.isArray(h.parts))
+    .map((h) => h.parts.filter((p) => p && p.type === "text").map((p) => p.text || "").join("\n"))
+    .filter(Boolean)
+    .pop() || "";
+  const officeholderQuestion = isOfficeholderQuery(userText);
+  // Factual turns (live-search injected) get lower temperature for accuracy.
+  opts.factual = Boolean(officeholderQuestion || isRealtimeQuery(userText));
+
   try {
     const MAX_TOOL_ROUNDS = 8;
-    const deadline = Date.now() + (opts.deep ? 52000 : 42000);
     let failedToolRounds = 0;
     for (let i = 0; i < MAX_TOOL_ROUNDS; i++) {
       if (Date.now() > deadline) {
@@ -2730,7 +2964,7 @@ async function runModelTurn(session, opts = {}) {
         const results = await Promise.all(
           turn.toolCalls.map(async (tc) => {
             try {
-              return await executeTool(tc, artifacts);
+              return await executeTool(tc, artifacts, { userText });
             } catch (err) {
               const msg = String((err && err.message) || err || "The tool failed.");
               console.warn("[chat] tool failed", tc.name, "-", msg.slice(0, 200));
@@ -2756,7 +2990,40 @@ async function runModelTurn(session, opts = {}) {
       }
 
       text = String(turn.text || "").trim();
-      if (text) break;
+      if (text) {
+        // Auto-continue when the provider cut the reply off at max_tokens
+        // (finish_reason "length") - this is what made messages stop mid-sentence.
+        let continued = 0;
+        while (turn.finishReason === "length" && continued < 2 && Date.now() < deadline - 3000) {
+          continued++;
+          console.log(`[chat] reply truncated at max_tokens - continuing (${continued}/2)`);
+          try {
+            const contHistory = [
+              ...session.history,
+              { role: "model", parts: [{ type: "text", text }] },
+              {
+                role: "user",
+                parts: [
+                  {
+                    type: "text",
+                    text: "Your previous reply was cut off mid-sentence. Continue EXACTLY where it stopped, without repeating anything already written, without a preamble, and without restarting. Output only the remaining text.",
+                  },
+                ],
+              },
+            ];
+            const contTurn = await modelTurn(contHistory, opts);
+            usage = addUsage(usage, contTurn.usage);
+            const piece = String(contTurn.text || "").trim();
+            if (!piece) break;
+            text = text + (/\s$/.test(text) || /^\s/.test(piece) ? "" : " ") + piece;
+            turn.finishReason = contTurn.finishReason;
+          } catch (err) {
+            console.warn("[chat] continuation failed:", String(err.message).slice(0, 120));
+            break;
+          }
+        }
+        break;
+      }
       if (i < MAX_TOOL_ROUNDS - 1) {
         console.warn("[chat] empty model turn, retrying", i + 1);
         continue;
@@ -2789,6 +3056,70 @@ async function runModelTurn(session, opts = {}) {
       const err = new Error("The AI returned an empty response. Please try again.");
       err.artifacts = artifacts;
       throw err;
+    }
+  }
+
+  // Officeholder verification: after the draft answer, one automatic fact-check
+  // turn checks the answer against the sources and corrects it if unsupported.
+  // Runs on a COPY of history so the conversation stays clean. Accuracy first.
+  if (text && officeholderQuestion && Date.now() < deadline - 4000) {
+    try {
+      const verifyPrompt =
+        `VERIFY YOUR LAST ANSWER before it is shown to the user. Question: "${userText.slice(0, 300)}"\n` +
+        `Check strictly:\n` +
+        `1. Does the web evidence in this conversation DIRECTLY state who currently holds the office?\n` +
+        `2. Is the person you named in your last answer actually stated as the CURRENT officeholder in that evidence?\n` +
+        `3. Did you include a Sources section with real URLs from the conversation?\n` +
+        `If everything is supported, reply with your last answer UNCHANGED (same text, same Sources).\n` +
+        `If it is NOT supported (evidence names someone else, or you answered from memory, or you refused to answer), ` +
+        `call search_web again with a name-free query (office + place only), fetch_page on the best results, ` +
+        `and reply with a CORRECTED answer: direct answer first, then details, then Sources with the URLs you actually read.\n` +
+        `Never refuse while your tools work.`;
+      let verifyHistory = [
+        ...session.history,
+        { role: "model", parts: [{ type: "text", text }] },
+        { role: "user", parts: [{ type: "text", text: verifyPrompt }] },
+      ];
+      const verifyOpts = { ...opts, onDelta: undefined, onReset: undefined };
+
+      // Allow the verifier one round of real tool calls (it may re-search).
+      for (let v = 0; v < 3 && Date.now() < deadline - 2000; v++) {
+        const verifyTurn = await modelTurn(verifyHistory, verifyOpts);
+        usage = addUsage(usage, verifyTurn.usage);
+        if (verifyTurn.toolCalls && verifyTurn.toolCalls.length) {
+          for (const tc of verifyTurn.toolCalls) {
+            verifyHistory.push({ role: "toolCall", id: tc.id, name: tc.name, args: tc.args });
+          }
+          const vResults = await Promise.all(
+            verifyTurn.toolCalls.map(async (tc) => {
+              try {
+                return await executeTool(tc, { images: [], pdfs: [], files: [], imageResults: [] }, { userText });
+              } catch (err) {
+                return { status: "error", error: String(err.message || err).slice(0, 300) };
+              }
+            })
+          );
+          for (let j = 0; j < verifyTurn.toolCalls.length; j++) {
+            verifyHistory.push({
+              role: "toolResult",
+              id: verifyTurn.toolCalls[j].id,
+              name: verifyTurn.toolCalls[j].name,
+              result: trimToolResult(vResults[j]),
+            });
+          }
+          continue;
+        }
+        const verified = String(verifyTurn.text || "").trim();
+        if (verified && verified !== text) {
+          console.log("[chat] officeholder verification corrected the answer");
+          text = verified;
+        } else if (verified) {
+          console.log("[chat] officeholder verification confirmed the answer");
+        }
+        break;
+      }
+    } catch (err) {
+      console.warn("[chat] verification turn failed (keeping draft):", String(err.message).slice(0, 150));
     }
   }
 
@@ -3225,6 +3556,20 @@ app.post("/api/chat", upload.single("file"), async (req, res) => {
       res.on("close", () => {
         if (!res.writableEnded) clientGone = true;
       });
+      // Heartbeat: keeps proxies/Vercel from killing an idle SSE connection
+      // while the model is thinking (search, tool rounds, verification).
+      const heartbeat = setInterval(() => {
+        if (clientGone || res.writableEnded) return;
+        try {
+          res.write(": ping\n\n");
+        } catch (e) {}
+      }, 15000);
+      res.on("close", () => clearInterval(heartbeat));
+      const origEnd = res.end.bind(res);
+      res.end = (...args) => {
+        clearInterval(heartbeat);
+        return origEnd(...args);
+      };
       emitted = 0;
       sseSend = (obj) => {
         if (clientGone || res.writableEnded) return;

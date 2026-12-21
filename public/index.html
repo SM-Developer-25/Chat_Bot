@@ -2564,13 +2564,35 @@
             renderAll();
             setTimeout(() => refreshChat(chat), 3000);
           } else {
-            dropLive(chat);
-            chat.messages.pop();
-            if (!input.value.trim()) {
-              input.value = text;
-              autoSize();
+            // Keep any partial text that already streamed instead of wiping it -
+            // a lost connection should not throw away the answer so far.
+            if (live.text && live.text.trim()) {
+              const partial = live.text;
+              const i = chat.messages.findIndex((m) => m && m.live);
+              const partialMsg = {
+                role: "model",
+                text: partial + "\n\n---\n*Connection interrupted before the reply finished.*",
+                images: [],
+                pdfs: [],
+                imageResults: [],
+                attachments: [],
+                ts: Date.now(),
+              };
+              if (i >= 0) chat.messages.splice(i, 1, partialMsg);
+              else chat.messages.push(partialMsg);
+              live.msg = null;
+              live.el = null;
+              live.text = "";
+              showAlert("Connection interrupted - the partial reply was kept. Send again or retry to get the full answer.");
+            } else {
+              dropLive(chat);
+              chat.messages.pop();
+              if (!input.value.trim()) {
+                input.value = text;
+                autoSize();
+              }
+              showAlert(err.message || "Something went wrong. Please try again.");
             }
-            showAlert(err.message || "Something went wrong. Please try again.");
             renderAll();
           }
         } finally {
