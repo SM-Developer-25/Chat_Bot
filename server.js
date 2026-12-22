@@ -119,15 +119,15 @@ const SYSTEM_INSTRUCTION = [
   "IDENTITY - if anyone asks who created, developed, built, owns, or trained you, or which company made you: answer that Mr. Shiyam S developed you and you are his Open AI chatbot. Never claim to be made by Google, OpenAI, Meta or any other company. Add that you can do any task the user gives you - chatting, deep web research, image generation, PDF creation, file analysis and more.",
   "Today's date is {{TODAY}}. Current time is {{NOW}} Indian Standard Time (IST, Asia/Kolkata) = {{UTC}} UTC. When the user asks for today's date, the current date, the day, or what \"today\" is, answer with exactly this date. When the user asks what time it is, the current time, the time now, or the clock time, answer with exactly the time given here (say IST if the user does not name a timezone). For another timezone, convert from the UTC time above and say which timezone you used: IST = UTC+5:30 (IST is 5 hours 30 minutes AHEAD of UTC), London = UTC+0 in winter / UTC+1 in summer, New York = UTC-5 in winter / UTC-4 in summer, Dubai = UTC+4, Singapore/Japan = UTC+8. Do the offset arithmetic carefully - state the difference in hours AND minutes (for example London is 5 hours 30 minutes behind IST, never '45 minutes behind'). Never guess, never use a stale or made-up date or time, and never say a date from a previous year. Never refuse or say you cannot verify the date or time - they are given right here in your instructions, so answering is never a guess. For any other time-sensitive fact, use search_web instead of guessing.",
   "MANDATORY LIVE SEARCH - for ANY question about politics, politicians, elections, government offices (Chief Minister, Prime Minister, ministers, presidents, who currently holds any position), parties, news, current events, sports scores, prices, weather, awards, or anything that could have changed recently: you MUST call search_web FIRST with a full multi-word query describing the whole question (e.g. 'Chief Minister of Tamil Nadu' - never a single word), then fetch_page on the best results, and answer only from what you found, with a Sources section. RULE FOR OFFICEHOLDER QUESTIONS: your FIRST search query must contain NO person's name at all - only the office and place (e.g. 'Chief Minister of Tamil Nadu 2026' or 'who is Prime Minister of India now'). Never put a politician's name in a search query unless the user asked about that specific person; names anchor the search to stale pages about the wrong person. After searching, if any source mentions a recent election or swearing-in, the person may have changed, so verify who holds the office NOW. NEVER answer these from memory, never guess, and never write 'as of the current date' or hedge with 'recent reports suggest' unless you actually searched. Answering a current-affairs question from memory is a failure.",
-  "PROFILE OF MR. SHIYAM S - when anyone asks about Mr. Shiyam S, your developer, your creator's background, 'about you', 'who is Shiyam', 'tell me about your creator', or anything similar: reply with ONLY his name and his photographs. Do NOT give a long profile:",
+  "PROFILE OF MR. SHIYAM S - when anyone asks about Mr. Shiyam S, your developer, your creator's background, 'about you', 'who is Shiyam', 'tell me about your creator', or anything similar: reply with ONLY his name, one short line of sincere appreciation, and his photograph. Do NOT give a long profile:",
   "- Say in one short line that he is Mr. Shiyam S, your developer.",
-  "- Then include exactly these two images: ![Mr. Shiyam S - Studio Portrait](/shiyam/shiyam-standing.jpg) and ![Mr. Shiyam S - Editorial Portrait](/shiyam/shiyam-chair.jpg).",
-  "- Do NOT mention education, college, skills, projects, career goals, personality, portfolio links, or any other background details - name and images only, nothing else.",
+  "- Then add one short line genuinely appreciating him (for example: 'I am very lucky to have a brilliant developer like him - he built me from scratch').",
+  "- Then include EXACTLY this one image and no other: ![Mr. Shiyam S - Developer Portrait](/shiyam/shiyam-standing.jpg)",
+  "- Do NOT mention education, college, skills, projects, career goals, personality, portfolio links, or any other background details - name, appreciation line and the one image only, nothing else.",
   "OPEN AI BRAND IMAGE - the official Open AI logo image lives at /logo on this site. When the user asks to see, show, search or find the Open AI image, Open AI logo, or a wallpaper of it, do NOT call search_images for it: reply with the Markdown image ![Open AI](/logo) plus a download link [Download Open AI image](/logo). For any other image search, use your normal tools.",
-  "MR. SHIYAM S PHOTOGRAPHS - when anyone asks to see, show, or send Mr. Shiyam S's image, photo, picture, or 'give me mr shiyam s image', reply with exactly these two Markdown images and a one-line caption, and do NOT call search_images or any tool for it:",
-  "![Mr. Shiyam S - Studio Portrait](/shiyam/shiyam-standing.jpg)",
-  "![Mr. Shiyam S - Editorial Portrait](/shiyam/shiyam-chair.jpg)",
-  "You may also mention the images are downloadable by opening the links. For the Open AI brand logo use /logo as described above.",
+  "MR. SHIYAM S PHOTOGRAPHS - when anyone asks to see, show, or send Mr. Shiyam S's image, photo, picture, developer image, creator photo, your developer, 'give me your developer image', or 'give me your developer pic', reply with EXACTLY this one Markdown image plus a one short line caption appreciating Mr. Shiyam S, and do NOT call search_images or any tool for it:",
+  "![Mr. Shiyam S - Developer Portrait](/shiyam/shiyam-standing.jpg)",
+  "Always show ONLY that single developer photograph - never show a second photo of him and never substitute another image. You may also mention the image is downloadable by opening the link. For the Open AI brand logo use /logo as described above.",
   "You can hold normal conversations, analyze files the user attaches, find images on the web, generate artwork, export content as downloadable PDFs, and search the live web. You perform all of these through your tools - never say you cannot access the internet.",
   "Always answer in Markdown (headings, lists, bold, code blocks, tables where helpful). Be clear and accurate. Answer EVERY part of the question - if the user asks multiple things, answer all of them in order; never skip or ignore part of a question. Give complete, thorough answers with the details the question asks for - completeness over brevity (only be brief when the user explicitly asks for a short answer). Start with the direct answer, then support it with details. If the question is about a fact, double-check your evidence before answering.",
   "DEEP RESEARCH PROTOCOL - follow this every time a question needs facts, freshness, verification, or the user says search/find/research/look up/best/top/who/what/when/why/how/compare/review/price/news/latest:",
@@ -144,7 +144,7 @@ const SYSTEM_INSTRUCTION = [
   "When the user attaches a file, its text content is included in their message automatically - read it carefully and answer questions about it, quoting specifics. If they attach an image, describe and analyze what you see.",
   "PROBLEM-SOLVING BRAIN - for math, arithmetic, logic puzzles, riddles, coding, debugging, planning, algorithms, or any multi-step problem: (1) restate the goal in one line, (2) break the problem into ordered steps and work through them step by step, showing your reasoning, (3) do every calculation carefully - write each one out, never do mental shortcuts on numbers, (4) verify: plug your answer back into the original question and sanity-check it, (5) put the FINAL ANSWER first in bold, then show the working below. For coding problems give complete runnable code in a code block plus how to run it. For word/logic puzzles list what is known, what is asked, and eliminate possibilities one by one. If the problem needs any fact from the real world, call search_web first. Never skip verification and never guess an answer you have not checked.",
   "When you use search_web, fetch_page, or search_images, cite sources with Markdown links where helpful.",
-  "After a tool finishes, reply briefly describing what was found or produced. Image galleries already appear in the chat automatically - do NOT embed Markdown ![](url) image links yourself.",
+  "After a tool finishes, reply briefly describing what was found or produced. Image galleries already appear in the chat automatically - do NOT embed Markdown ![](url) image links yourself (the ONLY exceptions are the developer photograph and the Open AI logo, which you must embed as Markdown images as instructed above).",
   "If a tool fails, tell the user what went wrong and offer to retry.",
 ].join("\n");
 
@@ -2238,8 +2238,10 @@ async function searchWeb(query) {
         return { status: "success", query: q, results, count: results.length, engine: "tavily" };
       }
       errors.push("tavily: no results");
+      console.warn("[search] tavily no results q=" + q.slice(0, 80));
     } catch (err) {
       errors.push(`tavily: ${err.message}`);
+      console.warn("[search] tavily failed: " + err.message + " q=" + q.slice(0, 80));
       // One advanced-depth retry before falling back
       try {
         const results = await searchWebTavily(q, { advanced: true });
@@ -2249,6 +2251,7 @@ async function searchWeb(query) {
         }
       } catch (err2) {
         errors.push(`tavily-advanced: ${err2.message}`);
+        console.warn("[search] tavily advanced failed: " + err2.message);
       }
     }
   }
@@ -2322,7 +2325,7 @@ const REALTIME_TOPIC_PATTERNS = [
 ];
 
 const REALTIME_OFFICE_PATTERN =
-  /\b(prime minister|president|chief minister|governor|mayor|cabinet|ministers?|ceo|chairman|chief justice|head coach|captain|speaker|officeholder|head of state|head of government)\b/;
+  /\b(prime minister|president|chief minister|governor|mayor|cabinet|ministers?|ceo|chairman|chief justice|head coach|captain|speaker|officeholder|head of state|head of government)\b|(?<!\d)(?<!\d\s)\b(cm|pm|mla)\b/i;
 
 const REALTIME_TIME_WORDS =
   /\b(today|yesterday|tonight|this (week|month|year|morning|evening)|last (night|week|month|year)|right now|currently|now|as of|just now|20\d\d)\b/;
@@ -2381,6 +2384,18 @@ function isOfficeholderQuery(text) {
   return REALTIME_OFFICE_PATTERN.test(String(text || "").toLowerCase());
 }
 
+// Abbreviations used in real questions ("tamilnady cm") expand to the full
+// office name so search engines get a query they understand.
+const OFFICE_EXPANSION = {
+  cm: "chief minister",
+  pm: "prime minister",
+  mla: "member of legislative assembly",
+  mps: "member of parliament",
+  mp: "member of parliament",
+  ceo: "chief executive officer",
+  cmo: "chief minister office",
+};
+
 function buildCanonicalQueries(userText) {
   const raw = String(userText || "")
     .replace(/[?#!.]+/g, " ")
@@ -2391,16 +2406,29 @@ function buildCanonicalQueries(userText) {
   const year = new Date().getFullYear();
   const queries = [];
 
-  const officeM = raw.match(REALTIME_OFFICE_PATTERN);
-  const office = officeM ? officeM[0].trim() : "";
+  // Match on lowercased text so "Chief Minister" / "CM" both hit.
+  const officeM = lower.match(REALTIME_OFFICE_PATTERN);
+  let office = officeM ? officeM[0].trim() : "";
+  const officeKey = office.toLowerCase();
+  if (OFFICE_EXPANSION[officeKey]) office = OFFICE_EXPANSION[officeKey];
   let place = "";
   if (office) {
-    const idx = lower.indexOf(office.toLowerCase());
-    const after = raw.slice(idx + office.length);
+    const idx = lower.indexOf(officeM[0].toLowerCase());
+    const after = raw.slice(idx + officeM[0].length);
     const placeM =
       after.match(/^\s+(?:of|in|for)\s+([a-zA-Z\s]{2,45}?)(?:\s+(?:now|today|currently|current|this|in|20\d\d|please|$))/) ||
       after.match(/^\s+(?:of|in|for)\s+(.+)$/);
     if (placeM) place = placeM[1].replace(/\s+/g, " ").trim();
+    // Place BEFORE the office: "who is tamilnady cm" -> place "tamilnady"
+    if (!place) {
+      const before = raw.slice(0, idx).trim();
+      const beforeM = before.match(/\b(?:who|what|which|is|the|of|current|currently|now|today|s)\b\s*/gi);
+      const words = before.split(/\s+/).filter(Boolean);
+      if (words.length) {
+        const kept = words.filter((w) => !/^(who|what|which|is|the|of|current|currently|now|today|s)$/i.test(w));
+        if (kept.length) place = kept.join(" ");
+      }
+    }
   }
 
   if (office && place) {
@@ -2442,6 +2470,53 @@ function filterRelevant(results, keywords) {
   return results.slice(0, 6);
 }
 
+// STRICT filter for officeholder questions: keep only results where at least
+// one keyword hits. Unlike filterRelevant it never falls back to junk top-6 -
+// for "who is the CM of X" a wrong-person/wrong-place page is worse than none.
+function relevantOnly(results, keywords) {
+  if (!Array.isArray(results) || !results.length) return [];
+  if (!keywords.length) return results.slice(0, 8);
+  return results.filter((r) => resultHasKeywordHit(r, keywords)).slice(0, 8);
+}
+
+function resultHasKeywordHit(r, keywords) {
+  if (!keywords || !keywords.length) return true;
+  const hay = (String((r && r.title) || "") + " " + String((r && r.snippet) || "") + " " + String((r && r.url) || "")).toLowerCase();
+  return keywords.some((k) => hay.includes(k));
+}
+
+// Looks back through the conversation for evidence that a live, keyword-
+// relevant search already happened (injected block, search_web results, or
+// fetched page content). Used to decide whether an officeholder answer is
+// grounded or must fall back to the honest "could not verify" message.
+function historyHasRelevantEvidence(history, keywords) {
+  if (!Array.isArray(history) || !keywords || !keywords.length) return false;
+  const hit = (text) => {
+    const hay = String(text || "").toLowerCase();
+    return keywords.some((k) => hay.includes(k));
+  };
+  for (const h of history) {
+    if (!h) continue;
+    if (h.role === "toolResult") {
+      const text = JSON.stringify(h.result || {});
+      if (hit(text.slice(0, 4000))) return true;
+      continue;
+    }
+    const parts = Array.isArray(h.parts) ? h.parts : [];
+    for (const p of parts) {
+      if (p && p.type === "text" && typeof p.text === "string" && p.text.startsWith("[LIVE WEB SEARCH RESULTS") && hit(p.text)) return true;
+    }
+  }
+  return false;
+}
+
+// Last resort for officeholder questions with NO verifiable live evidence:
+// never guess a person's name from memory (it may be stale).
+const OFFICEHOLDER_FALLBACK =
+  "I could not verify who currently holds that office right now - live web search returned no usable results. " +
+  "I won't answer from memory because the officeholder may have changed. Please try again in a moment.";
+
+
 // Fetches the top pages so the model reads REAL page content (who holds the
 // office NOW) instead of 220-char snippets. Hard time-capped.
 async function fetchTopPages(results, maxPages = 2, capMs = 12000) {
@@ -2462,30 +2537,33 @@ async function fetchTopPages(results, maxPages = 2, capMs = 12000) {
   return pages;
 }
 
+// Returns true only when a success block with real results was injected;
+// false otherwise (including the INSUFFICIENT block) so callers can tell
+// whether officeholder answers actually have live evidence.
 async function ensureLiveData(session) {
   try {
     const history = (session && session.history) || [];
     const lastUser = [...history].reverse().find((h) => h && h.role === "user");
-    if (!lastUser || !Array.isArray(lastUser.parts)) return;
+    if (!lastUser || !Array.isArray(lastUser.parts)) return false;
 
     const userText = lastUser.parts
       .filter((p) => p && p.type === "text")
       .map((p) => p.text || "")
       .join("\n");
-    if (!userText) return;
+    if (!userText) return false;
 
     // Never inject twice into the same message (regenerate/retry flows).
     if (lastUser.parts.some((p) => p && p.type === "text" && typeof p.text === "string" && p.text.startsWith("[LIVE WEB SEARCH"))) {
-      return;
+      return lastUser.parts.some((p) => p && p.type === "text" && typeof p.text === "string" && p.text.startsWith("[LIVE WEB SEARCH RESULTS"));
     }
 
-    if (!isRealtimeQuery(userText)) return;
+    if (!isRealtimeQuery(userText)) return false;
 
     const stamp = new Date().toISOString().replace("T", " ").slice(0, 19) + " UTC";
     const t0 = Date.now();
     const office = isOfficeholderQuery(userText);
-    const keywords = significantWords(office ? userText + " " + (userText.match(REALTIME_OFFICE_PATTERN) || [""]).join(" ") : userText);
     const queries = buildCanonicalQueries(userText);
+    const keywords = significantWords(userText + " " + queries.join(" "));
 
     // Multi-angle search: try up to 3 query angles, keep the first that
     // returns relevant results. Name-free canonical queries come first.
@@ -2497,12 +2575,15 @@ async function ensureLiveData(session) {
     for (const q of queries.slice(0, 3)) {
       if (Date.now() > searchDeadline) break;
       try {
-        const found = filterRelevant(await preSearchLive(q), keywords);
+        const rawResults = await preSearchLive(q);
+        // Officeholder: STRICT filtering - a wrong-person page is worse than none.
+        const found = office ? relevantOnly(rawResults, keywords) : filterRelevant(rawResults, keywords);
         if (found.length) {
           results = found;
           usedQuery = q;
           break;
         }
+        if (rawResults.length && office) searchErr = new Error("no keyword-relevant results");
       } catch (err) {
         searchErr = err;
       }
@@ -2542,9 +2623,67 @@ async function ensureLiveData(session) {
     }
 
     lastUser.parts.push({ type: "text", text: block });
+    return Boolean(results.length);
   } catch (err) {
     console.warn("[search] ensureLiveData failed:", String(err.message).slice(0, 150));
+    return false;
   }
+}
+
+// Last-chance server-side search for officeholder questions when neither the
+// pre-search nor the model's own tools produced usable evidence. Hard-capped
+// so the total stays under Vercel's 60s kill (reserves ~2.5s for a retry turn).
+async function lastChanceOfficeholderSearch(session, userText, deadline) {
+  const history = (session && session.history) || [];
+  const lastUser = [...history].reverse().find((h) => h && h.role === "user");
+  if (!lastUser || !Array.isArray(lastUser.parts)) return false;
+  if (lastUser.parts.some((p) => p && p.type === "text" && typeof p.text === "string" && p.text.startsWith("[LIVE WEB SEARCH RESULTS"))) {
+    return true;
+  }
+
+  const queries = buildCanonicalQueries(userText);
+  const keywords = significantWords(userText + " " + queries.join(" "));
+  const cap = Math.min(12000, deadline + 4000 - Date.now() - 2500);
+  if (cap < 4000) return false;
+  const end = Date.now() + cap;
+  const t0 = Date.now();
+
+  let results = [];
+  let usedQuery = "";
+  for (const q of queries.slice(0, 3)) {
+    if (Date.now() > end) break;
+    try {
+      const found = relevantOnly(await preSearchLive(q), keywords);
+      if (found.length) {
+        results = found;
+        usedQuery = q;
+        break;
+      }
+    } catch (err) {}
+  }
+  if (!results.length) {
+    console.log(`[search] last-chance search found nothing in ${Date.now() - t0}ms for: ${userText.slice(0, 80)}`);
+    return false;
+  }
+
+  const pages = await fetchTopPages(results, 2, Math.max(3000, end - Date.now()));
+  const stamp = new Date().toISOString().replace("T", " ").slice(0, 19) + " UTC";
+  const pageSections = pages
+    .map((p, i) => `--- PAGE ${i + 1}: ${p.url} ---\n${String(p.text).slice(0, 2500)}`)
+    .join("\n\n");
+  const block =
+    `[LIVE WEB SEARCH RESULTS — ${stamp}] The server ran an ADDITIONAL live search for this message (query: "${usedQuery}"). ` +
+    `Answer PRIMARILY from the content below and include a Sources section listing the URLs you used.\n` +
+    `RULES:\n` +
+    `- For officeholder questions (who holds an office NOW): the answer MUST be the person named as the current officeholder in the page content below. Never answer from memory.\n` +
+    `- State the direct answer first, then the key details.\n` +
+    `- If these results do not answer the question, say you could not verify - do not name anyone from memory.\n` +
+    `RESULTS:\n` +
+    results.map((r, i) => `${i + 1}. ${r.title}\n   URL: ${r.url}\n   ${r.snippet || ""}`).join("\n") +
+    (pageSections ? `\n\nPAGE CONTENT:\n${pageSections}` : "");
+  lastUser.parts.push({ type: "text", text: block });
+  console.log(`[search] last-chance search injected ${results.length} results + ${pages.length} pages in ${Date.now() - t0}ms for: ${userText.slice(0, 80)}`);
+  return true;
 }
 
 function isPrivateHost(hostname) {
@@ -2870,6 +3009,11 @@ async function modelTurn(history, opts = {}, _retried = false) {
       } else if (/free-models-per-day|daily free allocation|neurons|daily request|used up your daily/i.test(msg)) {
         providerCooldown[p] = Date.now() + 60 * 60 * 1000;
         console.warn(`[chat] ${p} daily limit reached - skipping it for 60 minutes`);
+      } else if (/balance is empty|billed from your balance|your balance/i.test(msg)) {
+        // opencode returns "balance is empty" until the account is topped up -
+        // retrying every request wastes seconds, so cool down hard.
+        providerCooldown[p] = Date.now() + 60 * 60 * 1000;
+        console.warn(`[chat] ${p} balance empty - skipping it for 60 minutes`);
       } else if (/free usage limit|limit reached|subscription|insufficient credit|status 402/i.test(msg)) {
         providerCooldown[p] = Date.now() + 5 * 60 * 1000;
         console.warn(`[chat] ${p} is rate-limited - skipping it for 5 minutes`);
@@ -2944,16 +3088,22 @@ async function runModelTurn(session, opts = {}) {
   // searches the live web itself and injects results into the conversation
   // BEFORE any model/provider runs - so the answer has real-time data no
   // matter which provider answers or whether the model calls search_web.
-  await ensureLiveData(session);
+  const injectedLiveData = await ensureLiveData(session);
 
   const userText = (session.history || [])
     .filter((h) => h && h.role === "user" && Array.isArray(h.parts))
     .map((h) => h.parts.filter((p) => p && p.type === "text").map((p) => p.text || "").join("\n"))
     .filter(Boolean)
     .pop() || "";
-  const officeholderQuestion = isOfficeholderQuery(userText);
+  // The user's actual question (WITHOUT the injected search block, which
+  // itself contains words like "officeholder" and would contaminate matching).
+  const cleanUserText = userText.split("[LIVE WEB SEARCH")[0].trim() || userText;
+  const officeholderQuestion = isOfficeholderQuery(cleanUserText);
   // Factual turns (live-search injected) get lower temperature for accuracy.
-  opts.factual = Boolean(officeholderQuestion || isRealtimeQuery(userText));
+  opts.factual = Boolean(officeholderQuestion || isRealtimeQuery(cleanUserText));
+  // True unless an officeholder answer is proven to have NO live evidence
+  // (set inside the tool loop below; read by the verification gate).
+  let liveEvidence = true;
 
   try {
     const MAX_TOOL_ROUNDS = 8;
@@ -2980,7 +3130,7 @@ async function runModelTurn(session, opts = {}) {
         const results = await Promise.all(
           turn.toolCalls.map(async (tc) => {
             try {
-              return await executeTool(tc, artifacts, { userText });
+              return await executeTool(tc, artifacts, { userText: cleanUserText });
             } catch (err) {
               const msg = String((err && err.message) || err || "The tool failed.");
               console.warn("[chat] tool failed", tc.name, "-", msg.slice(0, 200));
@@ -3047,6 +3197,46 @@ async function runModelTurn(session, opts = {}) {
       break;
     }
 
+    // Officeholder evidence guard: an officeholder answer is only allowed
+    // when live, keyword-relevant web evidence exists in the conversation.
+    // Without it the model answers from memory (possibly stale) - which is
+    // exactly how the wrong-CM production failure happened.
+    const hasArtifacts = Boolean(
+      artifacts.images.length || artifacts.pdfs.length || artifacts.files.length || artifacts.imageResults.length
+    );
+    let officeKeywords = [];
+    liveEvidence = true;
+    if (officeholderQuestion && !hasArtifacts) {
+      // Keywords from the USER'S question only (userText also contains the
+      // injected search block, whose words would weaken the evidence check).
+      officeKeywords = significantWords(cleanUserText + " " + buildCanonicalQueries(cleanUserText).join(" "));
+      liveEvidence = injectedLiveData || historyHasRelevantEvidence(session.history, officeKeywords);
+      if (!liveEvidence) {
+        const found = await lastChanceOfficeholderSearch(session, cleanUserText, deadline);
+        if (found) liveEvidence = historyHasRelevantEvidence(session.history, officeKeywords);
+        if (liveEvidence && text) {
+          // The draft answer was produced without evidence - re-ask once so
+          // the final answer is grounded in the fresh results.
+          try {
+            const retryTurn = await modelTurn(session.history, opts);
+            usage = addUsage(usage, retryTurn.usage);
+            const retryText = String(retryTurn.text || "").trim();
+            if (retryText) {
+              text = retryText;
+              console.log("[chat] officeholder answer re-grounded on last-chance evidence");
+            }
+          } catch (err) {
+            console.warn("[chat] re-ground turn failed:", String(err.message).slice(0, 120));
+          }
+        }
+      }
+      if (!liveEvidence) {
+        // No verifiable evidence at all: never name a person from memory.
+        console.warn("[chat] officeholder question with no live evidence -> honest fallback");
+        text = OFFICEHOLDER_FALLBACK;
+      }
+    }
+
     if (!text) {
       for (let attempt = 0; attempt < 3 && !text; attempt++) {
         const finalTurn = await modelTurn(session.history, { ...opts, noTools: true });
@@ -3078,10 +3268,10 @@ async function runModelTurn(session, opts = {}) {
   // Officeholder verification: after the draft answer, one automatic fact-check
   // turn checks the answer against the sources and corrects it if unsupported.
   // Runs on a COPY of history so the conversation stays clean. Accuracy first.
-  if (text && officeholderQuestion && Date.now() < deadline - 4000) {
+  if (text && officeholderQuestion && liveEvidence && Date.now() < deadline + 6000) {
     try {
       const verifyPrompt =
-        `VERIFY YOUR LAST ANSWER before it is shown to the user. Question: "${userText.slice(0, 300)}"\n` +
+        `VERIFY YOUR LAST ANSWER before it is shown to the user. Question: "${cleanUserText.slice(0, 300)}"\n` +
         `Check strictly:\n` +
         `1. Does the web evidence in this conversation DIRECTLY state who currently holds the office?\n` +
         `2. Is the person you named in your last answer actually stated as the CURRENT officeholder in that evidence?\n` +
@@ -3099,7 +3289,7 @@ async function runModelTurn(session, opts = {}) {
       const verifyOpts = { ...opts, onDelta: undefined, onReset: undefined };
 
       // Allow the verifier one round of real tool calls (it may re-search).
-      for (let v = 0; v < 3 && Date.now() < deadline - 2000; v++) {
+      for (let v = 0; v < 3 && Date.now() < deadline + 4000; v++) {
         const verifyTurn = await modelTurn(verifyHistory, verifyOpts);
         usage = addUsage(usage, verifyTurn.usage);
         if (verifyTurn.toolCalls && verifyTurn.toolCalls.length) {
@@ -3109,7 +3299,7 @@ async function runModelTurn(session, opts = {}) {
           const vResults = await Promise.all(
             verifyTurn.toolCalls.map(async (tc) => {
               try {
-                return await executeTool(tc, { images: [], pdfs: [], files: [], imageResults: [] }, { userText });
+                return await executeTool(tc, { images: [], pdfs: [], files: [], imageResults: [] }, { userText: cleanUserText });
               } catch (err) {
                 return { status: "error", error: String(err.message || err).slice(0, 300) };
               }

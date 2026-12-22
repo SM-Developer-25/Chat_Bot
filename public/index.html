@@ -572,6 +572,38 @@
     .chip:hover .chip-ic { background: var(--panel-3); }
     .chip .chip-ic svg { width: 16px; height: 16px; }
 
+    .follow-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
+    }
+
+    .follow-chip {
+      background: var(--side);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      border-radius: 999px;
+      padding: 7px 14px;
+      font-size: 12.5px;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s, color 0.15s, transform 0.15s;
+    }
+
+    .follow-chip:hover {
+      background: var(--panel);
+      border-color: rgba(var(--accent-rgb), 0.45);
+      color: var(--text);
+      transform: translateY(-1px);
+    }
+
+    .list-empty {
+      font-size: 13px;
+      color: var(--dim);
+      padding: 18px 12px;
+      text-align: center;
+    }
+
     .msg { position: relative; margin-bottom: 6px; animation: fadeUp 0.25s cubic-bezier(0.2, 0.7, 0.3, 1); }
     .msg + .msg { margin-top: 26px; }
 
@@ -1496,7 +1528,7 @@
       </div>
 
       <div class="side-search" id="sideSearch" hidden>
-        <input id="searchInput" type="text" placeholder="Search chats…" autocomplete="off">
+        <input id="searchInput" type="text" placeholder="Search chats &amp; messages…" autocomplete="off">
       </div>
 
       <button class="side-action" id="newChatBtn">
@@ -1646,13 +1678,26 @@
         </div>
 
         <div class="set-group">
+          <h3>Voice</h3>
+          <div class="set-row">
+            <div>
+              <div>Read replies aloud</div>
+              <div class="row-sub">The bot speaks each new answer automatically</div>
+            </div>
+            <button class="switch" id="autoReadSwitch" aria-pressed="false" aria-label="Toggle read replies aloud"></button>
+          </div>
+        </div>
+
+        <div class="set-group">
           <h3>Keyboard shortcuts</h3>
           <div class="shortcuts">
             <div class="shortcut-row"><span>New chat</span><span><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>O</kbd></span></div>
             <div class="shortcut-row"><span>Search chats</span><span><kbd>Ctrl</kbd> <kbd>K</kbd></span></div>
             <div class="shortcut-row"><span>Send message</span><span><kbd>Enter</kbd></span></div>
             <div class="shortcut-row"><span>New line</span><span><kbd>Shift</kbd> <kbd>Enter</kbd></span></div>
-            <div class="shortcut-row"><span>Stop generating</span><span><kbd>Esc</kbd></span></div>
+            <div class="shortcut-row"><span>Stop generating / close</span><span><kbd>Esc</kbd></span></div>
+            <div class="shortcut-row"><span>Toggle microphone</span><span><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>M</kbd></span></div>
+            <div class="shortcut-row"><span>Read last reply aloud</span><span><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>L</kbd></span></div>
           </div>
         </div>
 
@@ -1731,6 +1776,7 @@
         health: null,
         stepTimers: [],
         recognition: null,
+        voice: null,
         listening: false,
         micWanted: false,
         micRetry: 0,
@@ -1763,6 +1809,7 @@
         grid: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>',
         stop: '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>',
         send: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>',
+        speak: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.545 8.465a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>',
       };
 
       function applyTheme(t) {
@@ -1799,6 +1846,13 @@
 
       function draftChat() {
         return { id: uid(), title: "New chat", messages: [], updatedAt: 0, synced: false };
+      }
+
+      function titleFromText(t) {
+        let s = String(t || "").replace(/\s+/g, " ").trim();
+        if (!s) return "New chat";
+        if (s.length > 42) s = s.slice(0, 42).replace(/\s+\S*$/, "") + "…";
+        return s;
       }
 
       function startNewChat() {
@@ -1901,11 +1955,22 @@
         const filter = ($("searchInput").value || "").trim().toLowerCase();
         const visible = state.chats
           .filter((c) => c.messages.length > 0 || c.id === state.activeId)
-          .filter((c) => !filter || String(c.title || "").toLowerCase().includes(filter))
+          .filter((c) => {
+            if (!filter) return true;
+            if (String(c.title || "").toLowerCase().includes(filter)) return true;
+            return c.messages.some((m) => m && String(m.text || "").toLowerCase().includes(filter));
+          })
           .slice()
           .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
 
         chatList.innerHTML = "";
+        if (filter && !visible.length) {
+          const none = document.createElement("div");
+          none.className = "list-empty";
+          none.textContent = 'No chats match "' + filter + '"';
+          chatList.appendChild(none);
+          return;
+        }
         let lastGroup = null;
         for (const chat of visible) {
           const g = groupLabel(chat.updatedAt || Date.now());
@@ -2065,6 +2130,18 @@
         messagesEl.appendChild(wrap);
       }
 
+      function followUpsFor(text) {
+        const t = String(text || "");
+        const out = [];
+        if (/```/.test(t)) out.push("Explain this code step by step");
+        if (/^\s*(?:[-*+]|\d+\.)\s/m.test(t)) out.push("Go deeper on the first point");
+        if (/sources|\[[^\]]+\]\(https?:/i.test(t)) out.push("Find more sources on this");
+        if (out.length < 2) out.push("Summarize this in 3 bullet points");
+        if (out.length < 2) out.push("Give a real-world example");
+        out.push("What should I do next?");
+        return out.slice(0, 3);
+      }
+
       function userRow(msg, index) {
         const row = document.createElement("div");
         row.className = "msg user";
@@ -2167,6 +2244,12 @@
           copyBtn.innerHTML = icons.copy;
           copyBtn.addEventListener("click", () => copyText(msg.text || "", copyBtn));
 
+          const speakBtn = document.createElement("button");
+          speakBtn.className = "mini-btn";
+          speakBtn.title = "Read aloud";
+          speakBtn.innerHTML = icons.speak;
+          speakBtn.addEventListener("click", () => speakText(msg.text || "", true));
+
           const upBtn = document.createElement("button");
           upBtn.className = "mini-btn" + (msg.feedback === "up" ? " on" : "");
           upBtn.title = "Good response";
@@ -2199,8 +2282,29 @@
           shareBtn.innerHTML = icons.share;
           shareBtn.addEventListener("click", () => copyText(msg.text || "", shareBtn));
 
-          actions.append(copyBtn, upBtn, downBtn, retryBtn, shareBtn);
+          actions.append(copyBtn, speakBtn, upBtn, downBtn, retryBtn, shareBtn);
           col.appendChild(actions);
+
+          const owner = activeChat();
+          const isLast = owner && owner.messages[owner.messages.length - 1] === msg;
+          if (isLast && !state.sending) {
+            const chips = document.createElement("div");
+            chips.className = "follow-chips";
+            followUpsFor(msg.text).forEach((s) => {
+              const b = document.createElement("button");
+              b.className = "follow-chip";
+              b.type = "button";
+              b.textContent = s;
+              b.addEventListener("click", () => {
+                if (state.sending) return;
+                input.value = s;
+                autoSize();
+                send();
+              });
+              chips.appendChild(b);
+            });
+            if (chips.children.length) col.appendChild(chips);
+          }
         }
         row.appendChild(col);
 
@@ -2504,8 +2608,76 @@
         } catch (e) {}
       }
 
+      function stripForSpeech(text) {
+        return String(text || "")
+          .replace(/```[\s\S]*?```/g, " Code block omitted. ")
+          .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+          .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+          .replace(/https?:\/\/\S+/g, "")
+          .replace(/[#>*_`~|]+/g, " ")
+          .replace(/\s+/g, " ")
+          .trim();
+      }
+
+      function autoReadOn() {
+        return localStorage.getItem("oai-autoread") === "on";
+      }
+
+      function speakText(text, force) {
+        const synth = window.speechSynthesis;
+        if (!synth || typeof SpeechSynthesisUtterance === "undefined") {
+          if (force) showToast("Read-aloud is not supported in this browser");
+          return;
+        }
+        const clean = stripForSpeech(text);
+        if (!clean) return;
+        if (synth.speaking || synth.pending) {
+          const same = speakText._last === clean;
+          synth.cancel();
+          if (same) {
+            speakText._last = "";
+            if (force) showToast("Stopped reading");
+            return;
+          }
+        }
+        const u = new SpeechSynthesisUtterance(clean.slice(0, 4000));
+        u.rate = 1;
+        u.pitch = 1;
+        speakText._last = clean;
+        synth.speak(u);
+      }
+
+      function stopSpeaking() {
+        try {
+          if (window.speechSynthesis) window.speechSynthesis.cancel();
+        } catch (e) {}
+        speakText._last = "";
+      }
+
+      function maybeAutoRead(chat) {
+        if (!autoReadOn() || !chat) return;
+        const msgs = chat.messages || [];
+        const last = msgs[msgs.length - 1];
+        if (last && last.role === "model" && last.text) speakText(last.text);
+      }
+
+      function readLastReply() {
+        const chat = activeChat();
+        if (!chat) return;
+        for (let i = chat.messages.length - 1; i >= 0; i--) {
+          const m = chat.messages[i];
+          if (m && m.role === "model" && m.text) {
+            speakText(m.text, true);
+            return;
+          }
+        }
+        showToast("No reply to read yet");
+      }
+
       async function send() {
         if (state.sending) return;
+        if (state.micWanted) stopVoice(true);
+        stopSpeaking();
         const text = input.value.trim();
         const file = state.pendingFile;
         if (!text && !file) return;
@@ -2529,6 +2701,7 @@
           ts: Date.now(),
         };
         chat.messages.push(optimistic);
+        if (chat.title === "New chat" && text) chat.title = titleFromText(text);
         input.value = "";
         autoSize();
         setSending(true);
@@ -2557,6 +2730,7 @@
           clearFile();
           playDoneSound();
           renderAll();
+          maybeAutoRead(chat);
         } catch (err) {
           if (err && err.name === "AbortError") {
             dropLive(chat);
@@ -2635,6 +2809,7 @@
           finishLive(chat, data);
           playDoneSound();
           renderAll();
+          maybeAutoRead(chat);
         } catch (err) {
           if (err && err.name === "AbortError") {
             dropLive(chat);
@@ -2844,14 +3019,18 @@
         $("sidebarOverlay").classList.remove("show");
       }
 
-      function stopVoice() {
+      function stopVoice(quiet) {
         state.micWanted = false;
-        if (state.recognition) {
-          try { state.recognition.stop(); } catch (err) {}
-        } else {
-          state.listening = false;
-          $("micBtn").classList.remove("listening");
+        const rec = state.recognition;
+        state.recognition = null;
+        if (rec) {
+          try { rec.stop(); } catch (err) { try { rec.abort(); } catch (e) {} }
         }
+        state.listening = false;
+        $("micBtn").classList.remove("listening");
+        const heard = input.value.trim();
+        state.voice = null;
+        if (!quiet && heard) showToast("Added to your message — press Enter to send");
       }
 
       function toggleVoice() {
@@ -2873,71 +3052,116 @@
         const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
         if (!SR || !state.micWanted) return;
 
+        // Only ONE recognizer may ever be alive. A leftover one keeps appending
+        // its own transcript and is what made a single word repeat many times.
+        if (state.recognition) {
+          const stale = state.recognition;
+          state.recognition = null;
+          try { stale.abort(); } catch (err) {}
+        }
+
+        // One session for the whole mic turn: `base` (text already in the box when
+        // the mic went on) and `text` (everything heard so far) survive restarts,
+        // so a restart can never re-add text that is already there.
+        if (!state.voice) {
+          state.voice = {
+            base: input.value.replace(/\s+$/, ""),
+            text: "",
+            interim: "",
+            contribution: "",
+            rendered: input.value,
+            lastFinal: "",
+            lastFinalAt: 0,
+            announced: false,
+            quickEnds: 0,
+          };
+        }
+        const v = state.voice;
+        let interim = "";
+
+        // Runs BEFORE results are applied: if the user edited the box since our
+        // last render, keep our dictated text only when it is still the tail of
+        // the box; otherwise treat whatever they left as fresh base.
+        const resync = () => {
+          const cur = input.value;
+          const prevContribution = v.contribution || "";
+          if (cur === v.rendered) return;
+          if (prevContribution && cur.endsWith(prevContribution)) {
+            v.base = cur.slice(0, cur.length - prevContribution.length).replace(/\s+$/, "");
+          } else {
+            v.base = cur.replace(/\s+$/, "");
+            v.text = "";
+            v.lastFinal = "";
+            v.lastFinalAt = 0;
+            v.contribution = "";
+          }
+          v.rendered = ((v.base ? v.base + " " : "") + v.contribution).replace(/\s+$/, "");
+          input.value = v.rendered;
+        };
+
+        const render = () => {
+          v.interim = interim;
+          v.contribution = v.text + interim;
+          const lead = v.contribution && /^\s/.test(v.contribution) ? "" : " ";
+          input.value = (v.base ? v.base + lead : "") + v.contribution;
+          v.rendered = input.value;
+          autoSize();
+        };
+
         const rec = new SR();
         rec.lang = "en-US";
         rec.interimResults = true;
         rec.continuous = true;
         rec.maxAlternatives = 1;
-
-        const base = input.value ? input.value.replace(/\s+$/, "") : "";
-        let finalText = "";
-        let interim = "";
         const startedAt = Date.now();
 
-        const render = () => {
-          input.value = (base ? base + " " : "") + finalText + interim;
-          autoSize();
-        };
-
         rec.onresult = (ev) => {
+          if (state.recognition !== rec || !state.micWanted) return; // stale session
+          resync();
           interim = "";
           for (let i = ev.resultIndex; i < ev.results.length; i++) {
             const r = ev.results[i];
-            if (r.isFinal) finalText += r[0].transcript;
-            else interim += r[0].transcript;
+            if (!r.isFinal) {
+              interim += r[0].transcript;
+              continue;
+            }
+            const t = r[0].transcript;
+            const now = Date.now();
+            const norm = t.trim().toLowerCase();
+            if (!norm) continue;
+            // The browser re-delivers the same final result after a fast restart — skip it.
+            if (norm === v.lastFinal && now - v.lastFinalAt < 4000) continue;
+            // Whatever was dictated already ends with this chunk — skip it.
+            if (v.text && v.text.replace(/\s+$/, "").toLowerCase().endsWith(norm) && now - v.lastFinalAt < 2500) continue;
+            v.text += t;
+            v.lastFinal = norm;
+            v.lastFinalAt = now;
           }
           render();
         };
 
         rec.onend = () => {
-          const heard = finalText;
-          if (heard) input.value = ((base ? base + " " : "") + heard).replace(/\s+$/, "");
-          if (state.micWanted) {
-            // Keep listening until the user taps the mic again.
-            state.recognition = null;
+          if (state.recognition === rec) state.recognition = null;
+          if (!state.micWanted) {
             state.listening = false;
-            const quickEnd = Date.now() - startedAt < 600;
-            setTimeout(() => {
-              if (state.micWanted) {
-                if (quickEnd) {
-                  // Recognition died instantly (browser quirk) — retry a few times.
-                  state.micRetry = (state.micRetry || 0) + 1;
-                  if (state.micRetry > 5) {
-                    state.micWanted = false;
-                    state.micRetry = 0;
-                    $("micBtn").classList.remove("listening");
-                    showToast("Mic stopped — check microphone access and tap to retry");
-                    return;
-                  }
-                } else {
-                  state.micRetry = 0;
-                }
-                startListening();
-              }
-            }, 250);
+            $("micBtn").classList.remove("listening");
             return;
           }
           state.listening = false;
-          state.recognition = null;
-          state.micRetry = 0;
-          $("micBtn").classList.remove("listening");
-          autoSize();
-          if (heard.trim()) showToast("Added to your message — press Enter to send");
-          else showToast("Didn't catch that — tap the mic and try again");
-          input.focus();
+          v.quickEnds = Date.now() - startedAt < 600 ? v.quickEnds + 1 : 0;
+          if (v.quickEnds > 5) {
+            stopVoice(true);
+            showToast("Mic stopped — check microphone access and tap to retry");
+            return;
+          }
+          // Keep listening until the user taps the mic again — same session, no re-base.
+          setTimeout(() => {
+            if (state.micWanted) startListening();
+          }, 250);
         };
 
         rec.onerror = (ev) => {
+          if (state.recognition !== rec) return;
           const map = {
             "not-allowed": "Microphone blocked — allow mic access for this site",
             "service-not-allowed": "Microphone blocked — allow mic access for this site",
@@ -2948,10 +3172,7 @@
           };
           const fatal = ["not-allowed", "service-not-allowed", "audio-capture", "network"].includes(ev.error);
           if (fatal) {
-            state.micWanted = false;
-            state.listening = false;
-            state.recognition = null;
-            $("micBtn").classList.remove("listening");
+            stopVoice(true);
             const msg = map[ev.error];
             if (msg) showToast(msg);
             input.focus();
@@ -2964,12 +3185,12 @@
         $("micBtn").classList.add("listening");
         try {
           rec.start();
-          showToast("Listening — tap the mic to stop");
+          if (!v.announced) {
+            v.announced = true;
+            showToast("Listening — speak now, tap the mic to stop");
+          }
         } catch (err) {
-          state.micWanted = false;
-          state.listening = false;
-          state.recognition = null;
-          $("micBtn").classList.remove("listening");
+          stopVoice(true);
           showToast("Could not start the microphone — tap again");
         }
       }
@@ -3374,6 +3595,16 @@
         if (on) playDoneSound();
       });
 
+      const autoReadSwitch = $("autoReadSwitch");
+      autoReadSwitch.setAttribute("aria-pressed", autoReadOn() ? "true" : "false");
+      autoReadSwitch.addEventListener("click", () => {
+        const on = autoReadSwitch.getAttribute("aria-pressed") !== "true";
+        autoReadSwitch.setAttribute("aria-pressed", String(on));
+        localStorage.setItem("oai-autoread", on ? "on" : "off");
+        if (!on) stopSpeaking();
+        showToast(on ? "Replies will be read aloud" : "Read-aloud off");
+      });
+
       const scrollBottomBtn = $("scrollBottomBtn");
       messagesEl.addEventListener("scroll", () => {
         const up = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight;
@@ -3402,9 +3633,21 @@
           openSidebar();
           $("sideSearch").hidden = false;
           $("searchInput").focus();
+        } else if (mod && ev.shiftKey && (ev.key === "M" || ev.key === "m")) {
+          ev.preventDefault();
+          toggleVoice();
+        } else if (mod && ev.shiftKey && (ev.key === "L" || ev.key === "l")) {
+          ev.preventDefault();
+          readLastReply();
         } else if (ev.key === "Escape") {
           if (state.sending) {
             stopGeneration();
+          } else if (window.speechSynthesis && (window.speechSynthesis.speaking || window.speechSynthesis.pending)) {
+            stopSpeaking();
+            showToast("Stopped reading");
+          } else if (state.micWanted || state.listening) {
+            stopVoice();
+            showToast("Mic off");
           } else {
             $("settingsModal").hidden = true;
             $("renameModal").hidden = true;
