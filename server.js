@@ -3369,6 +3369,7 @@ app.use((req, res, next) => {
   next();
 });
 const ALLOWED_ORIGINS = [
+  "https://chat-bot-4h56.vercel.app",
   "https://chat-bot-ivory-alpha.vercel.app",
   "https://localhost",
   "http://localhost",
@@ -3378,23 +3379,33 @@ const ALLOWED_ORIGINS = [
   "capacitor://localhost",
 ];
 
-app.use(
+function isOriginAllowed(req, origin) {
+  if (!origin) return true;
+  if (ALLOWED_ORIGINS.indexOf(origin) !== -1) return true;
+  // Same-origin: the frontend served by this very server (production domain,
+  // Vercel preview/branch domains, custom domains, localhost dev server).
+  try {
+    const host = String((req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0])
+      .trim()
+      .toLowerCase();
+    if (host && new URL(origin).host.toLowerCase() === host) return true;
+  } catch (err) {}
+  return false;
+}
+
+app.use((req, res, next) => {
   cors({
     origin(origin, cb) {
-      if (!origin || ALLOWED_ORIGINS.indexOf(origin) !== -1) {
-        cb(null, true);
-        return;
-      }
-      cb(null, false);
+      cb(null, isOriginAllowed(req, origin));
     },
     credentials: true,
-  })
-);
+  })(req, res, next);
+});
 
 app.use((req, res, next) => {
   if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") return next();
   const origin = req.headers.origin;
-  if (origin && ALLOWED_ORIGINS.indexOf(origin) === -1) {
+  if (origin && !isOriginAllowed(req, origin)) {
     res.status(403).json({ error: "Origin not allowed." });
     return;
   }
