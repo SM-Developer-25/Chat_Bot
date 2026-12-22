@@ -8,6 +8,15 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script>
+    if (window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform()) {
+      var __vp = document.querySelector('meta[name="viewport"]');
+      if (__vp && __vp.content.indexOf("interactive-widget") === -1) {
+        __vp.content += ", interactive-widget=resizes-content";
+      }
+    }
+  </script>
+  <script src="app-config.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.7/dist/purify.min.js"></script>
   <style>
@@ -1750,6 +1759,23 @@
     (() => {
       "use strict";
 
+      const NATIVE = Boolean(window.Capacitor && typeof window.Capacitor.isNativePlatform === "function" && window.Capacitor.isNativePlatform());
+      const API_BASE = String((window.APP_CONFIG && window.APP_CONFIG.apiBase) || "https://chat-bot-ivory-alpha.vercel.app").replace(/\/+$/, "");
+      const nativePlugin = (name) => (NATIVE && window.Capacitor.Plugins ? window.Capacitor.Plugins[name] || null : null);
+      const assetUrl = (u) => (NATIVE && typeof u === "string" && u.charAt(0) === "/" ? API_BASE + u : u);
+      const fixUrls = (html) =>
+        NATIVE ? String(html).replace(/(src|href)="\/(?!\/)/g, (m, attr) => attr + '="' + API_BASE + "/") : html;
+
+      if (NATIVE) {
+        const origFetch = window.fetch.bind(window);
+        window.fetch = (input, init) => {
+          if (typeof input === "string") input = assetUrl(input);
+          if (init === undefined) init = { credentials: "include" };
+          else if (!init.credentials) init = Object.assign({}, init, { credentials: "include" });
+          return origFetch(input, init);
+        };
+      }
+
       const $ = (id) => document.getElementById(id);
       const messagesEl = $("messages");
       const input = $("input");
@@ -1796,7 +1822,7 @@
 
       const activeChat = () => state.chats.find((c) => c.id === state.activeId) || null;
 
-      const botSvg = '<img src="/logo" alt="Open AI">';
+      const botSvg = '<img src="' + assetUrl("/logo") + '" alt="Open AI">';
 
       const icons = {
         copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
@@ -1818,6 +1844,12 @@
         document.querySelectorAll("#themeSeg button").forEach((b) => {
           b.classList.toggle("active", b.dataset.themeVal === t);
         });
+        const sb = nativePlugin("StatusBar");
+        if (sb && sb.setStyle) {
+          try {
+            sb.setStyle({ style: t === "light" ? "LIGHT" : "DARK" });
+          } catch (err) {}
+        }
       }
 
       function showToast(text) {
@@ -2060,7 +2092,7 @@
             '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>' +
             "Download PDF</a></div>";
         }
-        return html;
+        return fixUrls(html);
       }
 
       function usageHtml(msg) {
@@ -2453,9 +2485,9 @@
 
       function mdHtml(text) {
         try {
-          return DOMPurify.sanitize(marked.parse(String(text || "")));
+          return fixUrls(DOMPurify.sanitize(marked.parse(String(text || ""))));
         } catch (err) {
-          return DOMPurify.sanitize(String(text || ""));
+          return fixUrls(DOMPurify.sanitize(String(text || "")));
         }
       }
 
@@ -3305,6 +3337,11 @@
 
       async function initGoogleAuth() {
         try {
+          if (NATIVE) {
+            $("googleBtn").hidden = true;
+            document.querySelector(".auth-divider").hidden = true;
+            return;
+          }
           const cfg = await fetch("/api/auth/config")
             .then((r) => r.json())
             .catch(() => ({ googleClientId: "" }));
@@ -3656,6 +3693,83 @@
         }
       });
 
+      function initNative() {
+        if (!NATIVE) return;
+
+        document.querySelectorAll('img[src^="/"]').forEach((el) => {
+          el.src = assetUrl(el.getAttribute("src"));
+        });
+
+        const splash = nativePlugin("SplashScreen");
+        if (splash && splash.hide) {
+          try {
+            splash.hide();
+          } catch (err) {}
+        }
+
+        const sb = nativePlugin("StatusBar");
+        if (sb && sb.setStyle) {
+          try {
+            sb.setStyle({ style: document.documentElement.dataset.theme === "light" ? "LIGHT" : "DARK" });
+          } catch (err) {}
+        }
+
+        const net = nativePlugin("Network");
+        if (net && net.addListener) {
+          try {
+            net.addListener("networkStatusChange", (status) => {
+              showToast(status && status.connected ? "Back online" : "No internet connection");
+            });
+          } catch (err) {}
+        }
+
+        const browser = nativePlugin("Browser");
+        if (browser && browser.open) {
+          document.addEventListener("click", (ev) => {
+            const a = ev.target && ev.target.closest ? ev.target.closest("a[href]") : null;
+            if (!a) return;
+            const href = a.getAttribute("href") || "";
+            if (/^(https?:)?\/\//i.test(href)) {
+              ev.preventDefault();
+              browser.open({ url: href }).catch(() => {});
+            }
+          });
+        }
+
+        const app = nativePlugin("App");
+        if (app && app.addListener) {
+          let lastRootBack = 0;
+          try {
+            app.addListener("backButton", () => {
+              if (!$("settingsModal").hidden) {
+                $("settingsModal").hidden = true;
+                return;
+              }
+              if (!$("renameModal").hidden) {
+                $("renameModal").hidden = true;
+                return;
+              }
+              if (state.openMenu) {
+                closeMenus();
+                return;
+              }
+              if ($("sidebar").classList.contains("open")) {
+                closeSidebar();
+                return;
+              }
+              const now = Date.now();
+              if (now - lastRootBack < 2000) {
+                app.exitApp();
+              } else {
+                lastRootBack = now;
+                showToast("Press back again to exit");
+              }
+            });
+          } catch (err) {}
+        }
+      }
+
+      initNative();
       init();
       initGoogleAuth();
     })();

@@ -326,6 +326,7 @@ function toOpenApiSchema(schema) {
 
 const app = express();
 app.disable("x-powered-by");
+app.set("trust proxy", 1);
 
 const sessions = new Map();
 
@@ -501,15 +502,24 @@ function getUserByToken(token) {
   return payload ? userFromPayload(payload) : null;
 }
 
+function authSameSite(req) {
+  try {
+    const host = String((req && req.headers && req.headers.host) || "").split(":")[0];
+    const local = host === "localhost" || host === "127.0.0.1" || host === "[::1]";
+    if (local || (req && req.secure)) return "SameSite=None; Secure";
+  } catch (e) {}
+  return "SameSite=Lax";
+}
+
 function setAuthCookie(res, user, passwordEnc) {
   res.setHeader(
     "Set-Cookie",
-    `${AUTH_COOKIE}=${sessionCookieValue(user, passwordEnc)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_TTL_MS / 1000}`
+    `${AUTH_COOKIE}=${sessionCookieValue(user, passwordEnc)}; Path=/; HttpOnly; ${authSameSite(res.req)}; Max-Age=${SESSION_TTL_MS / 1000}`
   );
 }
 
 function clearAuthCookie(res) {
-  res.setHeader("Set-Cookie", `${AUTH_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
+  res.setHeader("Set-Cookie", `${AUTH_COOKIE}=; Path=/; HttpOnly; ${authSameSite(res.req)}; Max-Age=0`);
 }
 
 function requireAuth(req, res) {
@@ -3358,7 +3368,38 @@ app.use((req, res, next) => {
   res.setHeader("Referrer-Policy", "no-referrer");
   next();
 });
-app.use(cors());
+const ALLOWED_ORIGINS = [
+  "https://chat-bot-ivory-alpha.vercel.app",
+  "https://localhost",
+  "http://localhost",
+  "http://localhost:3000",
+  "http://127.0.0.1:3000",
+  "http://localhost:8100",
+  "capacitor://localhost",
+];
+
+app.use(
+  cors({
+    origin(origin, cb) {
+      if (!origin || ALLOWED_ORIGINS.indexOf(origin) !== -1) {
+        cb(null, true);
+        return;
+      }
+      cb(null, false);
+    },
+    credentials: true,
+  })
+);
+
+app.use((req, res, next) => {
+  if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") return next();
+  const origin = req.headers.origin;
+  if (origin && ALLOWED_ORIGINS.indexOf(origin) === -1) {
+    res.status(403).json({ error: "Origin not allowed." });
+    return;
+  }
+  next();
+});
 app.use(express.json({ limit: "1mb" }));
 app.use(express.urlencoded({ extended: false, limit: "1mb" }));
 app.use(express.static(PUBLIC_DIR));
