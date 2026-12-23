@@ -1806,6 +1806,12 @@
         listening: false,
         micWanted: false,
         micRetry: 0,
+        srHangTimer: 0,
+        recording: false,
+        recorder: null,
+        recStream: null,
+        recTimer: 0,
+        recDiscard: false,
         openMenu: null,
         renameTarget: null,
       };
@@ -2559,61 +2565,98 @@
 
       async function streamChat(fd) {
         fd.append("stream", "1");
-        const res = await fetch("/api/chat", { method: "POST", body: fd, signal: state.controller.signal });
-        if (res.status === 401) {
-          showAuth();
-          throw new Error("Please log in to continue.");
-        }
-        const ctype = res.headers.get("content-type") || "";
-        if (ctype.indexOf("text/event-stream") >= 0) {
-          const reader = res.body.getReader();
-          const dec = new TextDecoder();
-          let buf = "";
-          let done = null;
-          for (;;) {
-            const r = await reader.read();
-            if (r.done) break;
-            buf += dec.decode(r.value, { stream: true });
-            let idx;
-            while ((idx = buf.indexOf("\n\n")) >= 0) {
-              const chunk = buf.slice(0, idx);
-              buf = buf.slice(idx + 2);
-              const line = chunk.split("\n").find((l) => l.indexOf("data:") === 0);
-              if (!line) continue;
-              let obj;
-              try {
-                obj = JSON.parse(line.slice(5).trim());
-              } catch (e) {
-                continue;
-              }
-              if (obj.type === "delta") {
-                if (!state.streaming) {
-                  state.streaming = true;
-                  const rep = live.replace;
-                  live.replace = false;
-                  beginLive(live.chat || activeChat(), rep);
+        const controller = state.controller;
+        let lastBeat = Date.now();
+        let gotResponse = false;
+        let timedOut = "";
+        // Watchdog: on mobile a request can hang forever (network switch, app
+        // backgrounded, dead connection) which used to leave the reply spinner
+        // stuck and the send/mic buttons disabled for good. The server pings
+        // every 15s, so 45s without any bytes means the connection is dead.
+        const wd = setInterval(() => {
+          if (Date.now() - lastBeat <= 45000) return;
+          timedOut = gotResponse ? "idle" : "connect";
+          try {
+            if (controller) controller.abort();
+          } catch (err) {}
+        }, 2000);
+        const timeoutError = () => {
+          const e = new Error(
+            timedOut === "idle"
+              ? "The reply stopped coming — check your connection, then send again."
+              : "Could not reach the server — check your internet and try again."
+          );
+          e.name = "StreamTimeout";
+          e.kind = timedOut;
+          e.timeout = true;
+          return e;
+        };
+        try {
+          const res = await fetch("/api/chat", { method: "POST", body: fd, signal: state.controller.signal });
+          gotResponse = true;
+          lastBeat = Date.now();
+          if (res.status === 401) {
+            showAuth();
+            throw new Error("Please log in to continue.");
+          }
+          const ctype = res.headers.get("content-type") || "";
+          if (ctype.indexOf("text/event-stream") >= 0) {
+            const reader = res.body.getReader();
+            const dec = new TextDecoder();
+            let buf = "";
+            let done = null;
+            for (;;) {
+              const r = await reader.read();
+              lastBeat = Date.now();
+              if (r.done) break;
+              buf += dec.decode(r.value, { stream: true });
+              let idx;
+              while ((idx = buf.indexOf("\n\n")) >= 0) {
+                const chunk = buf.slice(0, idx);
+                buf = buf.slice(idx + 2);
+                const line = chunk.split("\n").find((l) => l.indexOf("data:") === 0);
+                if (!line) continue;
+                let obj;
+                try {
+                  obj = JSON.parse(line.slice(5).trim());
+                } catch (e) {
+                  continue;
                 }
-                live.text += String(obj.text || "");
-                schedulePaint();
-              } else if (obj.type === "reset") {
-                live.text = "";
-                if (live.msg) live.msg.text = "";
-                schedulePaint();
-              } else if (obj.type === "done") {
-                done = obj;
-              } else if (obj.type === "error") {
-                throw new Error(obj.error || "Request failed");
+                lastBeat = Date.now();
+                if (obj.type === "delta") {
+                  if (!state.streaming) {
+                    state.streaming = true;
+                    const rep = live.replace;
+                    live.replace = false;
+                    beginLive(live.chat || activeChat(), rep);
+                  }
+                  live.text += String(obj.text || "");
+                  schedulePaint();
+                } else if (obj.type === "reset") {
+                  live.text = "";
+                  if (live.msg) live.msg.text = "";
+                  schedulePaint();
+                } else if (obj.type === "done") {
+                  done = obj;
+                } else if (obj.type === "error") {
+                  throw new Error(obj.error || "Request failed");
+                }
               }
             }
+            if (!done) throw new Error("Connection lost. Please try again.");
+            state.streaming = false;
+            return done;
           }
-          if (!done) throw new Error("Connection lost. Please try again.");
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.error || "Request failed with status " + res.status);
           state.streaming = false;
-          return done;
+          return data;
+        } catch (err) {
+          if (timedOut) throw timeoutError();
+          throw err;
+        } finally {
+          clearInterval(wd);
         }
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || "Request failed with status " + res.status);
-        state.streaming = false;
-        return data;
       }
 
       function playDoneSound() {
@@ -2708,7 +2751,7 @@
 
       async function send() {
         if (state.sending) return;
-        if (state.micWanted) stopVoice(true);
+        if (state.micWanted || state.listening || state.recording) stopVoice(true);
         stopSpeaking();
         const text = input.value.trim();
         const file = state.pendingFile;
@@ -2764,7 +2807,16 @@
           renderAll();
           maybeAutoRead(chat);
         } catch (err) {
-          if (err && err.name === "AbortError") {
+          if (err && err.name === "StreamTimeout" && err.kind === "idle") {
+            // Reached the server, but the reply stopped coming (dead mobile
+            // connection). Keep the message that was sent and re-sync in case
+            // the answer still arrives.
+            dropLive(chat);
+            showAlert("The reply timed out — your message was sent. Check your connection; the answer may still appear in a moment.");
+            renderAll();
+            setTimeout(() => refreshChat(chat), 4000);
+            setTimeout(() => refreshChat(chat), 15000);
+          } else if (err && err.name === "AbortError") {
             dropLive(chat);
             showToast("Generation stopped");
             renderAll();
@@ -2789,7 +2841,11 @@
               live.msg = null;
               live.el = null;
               live.text = "";
-              showAlert("Connection interrupted - the partial reply was kept. Send again or retry to get the full answer.");
+              showAlert(
+                err && err.timeout
+                  ? err.message + " The partial reply was kept."
+                  : "Connection interrupted - the partial reply was kept. Send again or retry to get the full answer."
+              );
             } else {
               dropLive(chat);
               chat.messages.pop();
@@ -3053,6 +3109,7 @@
 
       function stopVoice(quiet) {
         state.micWanted = false;
+        clearTimeout(state.srHangTimer);
         const rec = state.recognition;
         state.recognition = null;
         if (rec) {
@@ -3062,13 +3119,21 @@
         $("micBtn").classList.remove("listening");
         const heard = input.value.trim();
         state.voice = null;
+        if (state.recording) cancelRecording();
         if (!quiet && heard) showToast("Added to your message — press Enter to send");
       }
 
+      // ---------------- Voice input ----------------
+      // Two engines share the same mic button:
+      //   1) Web Speech API - live dictation, Chrome/Edge on desktop.
+      //   2) Record -> /api/transcribe -> text - used by the Android WebView
+      //      (it has no SpeechRecognition) and as an automatic fallback when
+      //      the speech service is unreachable or blocked.
+      const srApi = () => window.SpeechRecognition || window.webkitSpeechRecognition || null;
+
       function toggleVoice() {
-        const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-        if (!SR) {
-          showToast("Voice input needs Chrome or Edge");
+        if (state.recording) {
+          finishRecording();
           return;
         }
         if (state.micWanted || state.listening) {
@@ -3076,12 +3141,237 @@
           showToast("Mic off");
           return;
         }
+        startVoice();
+      }
+
+      function startVoice() {
+        // The Capacitor WebView never exposes SpeechRecognition - go straight to recording.
+        if (NATIVE || !srApi()) {
+          startRecording();
+          return;
+        }
         state.micWanted = true;
         startListening();
       }
 
+      function pickMimeType() {
+        try {
+          if (typeof MediaRecorder === "undefined" || !MediaRecorder.isTypeSupported) return "";
+          const types = ["audio/webm", "audio/mp4", "audio/ogg", "audio/x-m4a"];
+          for (const t of types) if (MediaRecorder.isTypeSupported(t)) return t;
+        } catch (err) {}
+        return "";
+      }
+
+      function releaseRecStream() {
+        const s = state.recStream;
+        state.recStream = null;
+        if (s) {
+          try { s.getTracks().forEach((t) => t.stop()); } catch (err) {}
+        }
+      }
+
+      function cancelRecording() {
+        if (!state.recorder && !state.recording) return;
+        state.recDiscard = true;
+        state.recording = false;
+        clearTimeout(state.recTimer);
+        const rec = state.recorder;
+        state.recorder = null;
+        if (rec) { try { rec.stop(); } catch (err) {} }
+        $("micBtn").classList.remove("listening");
+      }
+
+      async function startRecording() {
+        if (state.recording) return;
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
+          showToast("Voice input is not supported on this device");
+          return;
+        }
+        let stream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        } catch (err) {
+          const name = err && err.name;
+          showToast(
+            name === "NotAllowedError" || name === "SecurityError" || name === "PermissionDeniedError"
+              ? "Microphone blocked — allow microphone access, then tap again"
+              : "No microphone found"
+          );
+          return;
+        }
+        let rec;
+        try {
+          const mime = pickMimeType();
+          rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+        } catch (err) {
+          try { stream.getTracks().forEach((t) => t.stop()); } catch (e) {}
+          showToast("Could not start the microphone — tap again");
+          return;
+        }
+
+        const chunks = [];
+        rec.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size) chunks.push(ev.data);
+        };
+        rec.onerror = () => {
+          if (state.recorder !== rec) return;
+          showToast("Microphone error — tap the mic to try again");
+        };
+        rec.onstop = () => {
+          const blob = new Blob(chunks, { type: rec.mimeType || "audio/webm" });
+          const discard = state.recDiscard;
+          state.recDiscard = false;
+          if (state.recorder === rec) state.recorder = null;
+          state.recording = false;
+          clearTimeout(state.recTimer);
+          releaseRecStream();
+          $("micBtn").classList.remove("listening");
+          if (!discard && blob.size > 0) transcribeRecording(blob);
+        };
+
+        state.recStream = stream;
+        state.recorder = rec;
+        state.recording = true;
+        state.recDiscard = false;
+        try {
+          rec.start();
+        } catch (err) {
+          state.recording = false;
+          state.recorder = null;
+          releaseRecStream();
+          showToast("Could not start the microphone — tap again");
+          return;
+        }
+        $("micBtn").classList.add("listening");
+        showToast("Listening — speak now, tap the mic to stop");
+        clearTimeout(state.recTimer);
+        state.recTimer = setTimeout(() => {
+          if (state.recording) finishRecording();
+        }, 60000);
+      }
+
+      function finishRecording() {
+        if (!state.recording) return;
+        state.recording = false;
+        clearTimeout(state.recTimer);
+        const rec = state.recorder;
+        if (rec) { try { rec.stop(); } catch (err) {} }
+        showToast("Transcribing…");
+      }
+
+      function timeoutSignal(ms) {
+        try {
+          if (typeof AbortSignal !== "undefined" && AbortSignal.timeout) return AbortSignal.timeout(ms);
+        } catch (err) {}
+        const c = new AbortController();
+        setTimeout(() => c.abort(), ms);
+        return c.signal;
+      }
+
+      // Gemini only accepts a handful of audio types while MediaRecorder hands
+      // out webm/mp4. Re-encode to 16 kHz mono WAV when we can, so both
+      // transcription providers accept the upload. Any failure returns the
+      // original blob, which the server then routes to Whisper instead.
+      const GEMINI_OK_AUDIO = ["audio/wav", "audio/x-wav", "audio/mpeg", "audio/mp3", "audio/aiff", "audio/aac", "audio/ogg", "audio/flac"];
+
+      async function toWavBlob(blob) {
+        try {
+          const Off = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+          const AC = window.AudioContext || window.webkitAudioContext;
+          if (!Off || !AC || !blob.arrayBuffer) return blob;
+          const mime = String(blob.type || "").split(";")[0].toLowerCase();
+          if (GEMINI_OK_AUDIO.includes(mime)) return blob;
+          const raw = await blob.arrayBuffer();
+          const probe = new AC();
+          let decoded;
+          try {
+            decoded = await probe.decodeAudioData(raw);
+          } finally {
+            try { probe.close(); } catch (e) {}
+          }
+          const rate = 16000;
+          const frames = Math.max(1, Math.ceil(decoded.duration * rate));
+          const off = new Off(1, frames, rate);
+          const src = off.createBufferSource();
+          src.buffer = decoded;
+          src.connect(off.destination);
+          src.start(0);
+          const rendered = await off.startRendering();
+          const ch = rendered.getChannelData(0);
+          const out = new ArrayBuffer(44 + ch.length * 2);
+          const view = new DataView(out);
+          const wstr = (o, s) => { for (let i = 0; i < s.length; i++) view.setUint8(o + i, s.charCodeAt(i)); };
+          wstr(0, "RIFF");
+          view.setUint32(4, 36 + ch.length * 2, true);
+          wstr(8, "WAVE");
+          wstr(12, "fmt ");
+          view.setUint32(16, 16, true);
+          view.setUint16(20, 1, true);
+          view.setUint16(22, 1, true);
+          view.setUint32(24, rate, true);
+          view.setUint32(28, rate * 2, true);
+          view.setUint16(32, 2, true);
+          view.setUint16(34, 16, true);
+          wstr(36, "data");
+          view.setUint32(40, ch.length * 2, true);
+          let p = 44;
+          for (let i = 0; i < ch.length; i++, p += 2) {
+            const s = Math.max(-1, Math.min(1, ch[i]));
+            view.setInt16(p, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+          }
+          return new Blob([out], { type: "audio/wav" });
+        } catch (err) {
+          return blob;
+        }
+      }
+
+      async function transcribeRecording(blob) {
+        let payload = blob;
+        try {
+          payload = await toWavBlob(blob);
+        } catch (err) {
+          payload = blob;
+        }
+        const fd = new FormData();
+        const ext = (String(payload.type || "audio/webm").split("/")[1] || "webm").split(";")[0];
+        fd.append("audio", payload, "voice." + ext);
+        let res;
+        try {
+          res = await fetch("/api/transcribe", { method: "POST", body: fd, signal: timeoutSignal(45000) });
+        } catch (err) {
+          showToast(
+            err && (err.name === "AbortError" || err.name === "TimeoutError")
+              ? "Transcription timed out — check your internet"
+              : "Could not reach the server — check your connection"
+          );
+          return;
+        }
+        if (res.status === 401) {
+          showAuth();
+          showToast("Please log in to use voice input");
+          return;
+        }
+        let data = {};
+        try { data = await res.json(); } catch (err) {}
+        if (!res.ok || data.error) {
+          showToast(data.error || "Voice transcription failed — tap the mic to try again");
+          return;
+        }
+        const text = String(data.text || "").trim();
+        if (!text) {
+          showToast("Didn't catch that — tap the mic and try again");
+          return;
+        }
+        const cur = input.value.replace(/\s+$/, "");
+        input.value = (cur ? cur + " " : "") + text;
+        autoSize();
+        input.focus();
+        showToast("Added to your message — press Enter to send");
+      }
+
       function startListening() {
-        const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+        const SR = srApi();
         if (!SR || !state.micWanted) return;
 
         // Only ONE recognizer may ever be alive. A leftover one keeps appending
@@ -3106,6 +3396,7 @@
             lastFinalAt: 0,
             announced: false,
             quickEnds: 0,
+            gotResult: false,
           };
         }
         const v = state.voice;
@@ -3140,6 +3431,20 @@
           autoSize();
         };
 
+        // No events at all from the speech service within 8s = it is hung or
+        // blocked in a way that never fires onerror. Switch to recording so the
+        // mic always ends up working instead of sitting there dead.
+        const armHangTimer = () => {
+          clearTimeout(state.srHangTimer);
+          state.srHangTimer = setTimeout(() => {
+            if (state.recognition !== rec || !state.micWanted || v.gotResult) return;
+            try { rec.abort(); } catch (err) {}
+            stopVoice(true);
+            showToast("Live dictation unavailable — recording instead");
+            startRecording();
+          }, 8000);
+        };
+
         const rec = new SR();
         rec.lang = "en-US";
         rec.interimResults = true;
@@ -3149,6 +3454,7 @@
 
         rec.onresult = (ev) => {
           if (state.recognition !== rec || !state.micWanted) return; // stale session
+          v.gotResult = true;
           resync();
           interim = "";
           for (let i = ev.resultIndex; i < ev.results.length; i++) {
@@ -3173,6 +3479,7 @@
         };
 
         rec.onend = () => {
+          clearTimeout(state.srHangTimer);
           if (state.recognition === rec) state.recognition = null;
           if (!state.micWanted) {
             state.listening = false;
@@ -3196,10 +3503,10 @@
           if (state.recognition !== rec) return;
           const map = {
             "not-allowed": "Microphone blocked — allow mic access for this site",
-            "service-not-allowed": "Microphone blocked — allow mic access for this site",
+            "service-not-allowed": "",
             "no-speech": "",
             "audio-capture": "No microphone found",
-            network: "Speech service unreachable — check your internet",
+            network: "Speech service unreachable — recording instead",
             aborted: "",
           };
           const fatal = ["not-allowed", "service-not-allowed", "audio-capture", "network"].includes(ev.error);
@@ -3208,6 +3515,13 @@
             const msg = map[ev.error];
             if (msg) showToast(msg);
             input.focus();
+            // The speech API cannot run - fall back to record-and-transcribe so
+            // the mic still works (the local mic permission is the same one).
+            if (ev.error === "network" || ev.error === "service-not-allowed") {
+              setTimeout(() => {
+                if (!state.micWanted && !state.recording && !state.listening) startRecording();
+              }, 350);
+            }
           }
           // "no-speech" / "aborted": onend handles the restart decision.
         };
@@ -3217,13 +3531,15 @@
         $("micBtn").classList.add("listening");
         try {
           rec.start();
+          armHangTimer();
           if (!v.announced) {
             v.announced = true;
             showToast("Listening — speak now, tap the mic to stop");
           }
         } catch (err) {
           stopVoice(true);
-          showToast("Could not start the microphone — tap again");
+          showToast("Could not start the microphone — recording instead");
+          setTimeout(() => startRecording(), 250);
         }
       }
 
@@ -3682,6 +3998,9 @@
           } else if (window.speechSynthesis && (window.speechSynthesis.speaking || window.speechSynthesis.pending)) {
             stopSpeaking();
             showToast("Stopped reading");
+          } else if (state.recording) {
+            cancelRecording();
+            showToast("Recording cancelled");
           } else if (state.micWanted || state.listening) {
             stopVoice();
             showToast("Mic off");

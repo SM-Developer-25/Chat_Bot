@@ -6,3 +6,6 @@ server.log
 server.err.log
 npm-debug.log*
 .vercel/
+
+.vercel
+.env*

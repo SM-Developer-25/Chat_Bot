@@ -93,6 +93,23 @@ const POLLINATIONS_KEY = process.env.POLLINATIONS_API_KEY || "";
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const ALLOWED_TYPES = ["application/pdf", "image/png", "image/jpeg", "image/webp"];
+const MAX_AUDIO_BYTES = 8 * 1024 * 1024;
+const AUDIO_TYPES = [
+  "audio/webm",
+  "audio/ogg",
+  "audio/mp4",
+  "audio/x-m4a",
+  "audio/aac",
+  "audio/mpeg",
+  "audio/mp3",
+  "audio/wav",
+  "audio/x-wav",
+  "audio/flac",
+  "audio/aiff",
+  "audio/3gpp",
+  "audio/amr",
+  "application/octet-stream",
+];
 const ASPECT_RATIOS = ["1:1", "3:4", "4:3", "9:16", "16:9"];
 const RATIO_DIMS = {
   "1:1": [1024, 1024],
@@ -3362,6 +3379,19 @@ const upload = multer({
   },
 });
 
+const audioUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_AUDIO_BYTES, files: 1 },
+  fileFilter: (req, file, cb) => {
+    const mime = String(file.mimetype || "").split(";")[0].trim().toLowerCase();
+    if (!AUDIO_TYPES.includes(mime)) {
+      cb(new Error("Unsupported audio type for voice input."));
+      return;
+    }
+    cb(null, true);
+  },
+});
+
 app.use((req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "DENY");
@@ -3434,6 +3464,98 @@ app.get("/api/health", (req, res) => {
     textModel: TEXT_MODEL,
     imageModel: IMAGE_MODEL,
   });
+});
+
+// ---- Voice input: the browser records, the server transcribes ----
+async function transcribeWithGemini(buffer, mime) {
+  if (!ai) throw new Error("GEMINI_API_KEY not set");
+  const model = String(GEMINI_TEXT_MODEL || "").startsWith("gemini") ? GEMINI_TEXT_MODEL : "gemini-2.5-flash";
+  const resp = await ai.models.generateContent({
+    model,
+    contents: [
+      {
+        parts: [
+          { inlineData: { mimeType: mime, data: buffer.toString("base64") } },
+          {
+            text:
+              "Transcribe this audio exactly as spoken, word for word, keeping the same language. " +
+              "Output only the transcription - no quotes, labels, timestamps or commentary. " +
+              "If there is no speech, output nothing.",
+          },
+        ],
+      },
+    ],
+    config: { temperature: 0, maxOutputTokens: 4096 },
+  });
+  return String(resp.text || "").trim();
+}
+
+async function transcribeWithGroq(buffer, mime, filename) {
+  if (!GROQ_KEY) throw new Error("GROQ_API_KEY not set");
+  const form = new FormData();
+  form.append("file", new Blob([buffer], { type: mime }), filename || "voice.webm");
+  form.append("model", String(process.env.WHISPER_MODEL || "whisper-large-v3-turbo"));
+  form.append("response_format", "json");
+  const r = await fetch(GROQ_BASE + "/audio/transcriptions", {
+    method: "POST",
+    headers: { Authorization: "Bearer " + GROQ_KEY },
+    body: form,
+    signal: AbortSignal.timeout(45000),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const msg = (data && data.error && data.error.message) || "HTTP " + r.status;
+    throw new Error(msg);
+  }
+  return String(data.text || "").trim();
+}
+
+// Hard cap per provider: a provider retrying 503s must never stall the mic.
+function withTimeout(promise, ms, label) {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(label + " timed out")), ms);
+    promise.then(
+      (v) => { clearTimeout(t); resolve(v); },
+      (e) => { clearTimeout(t); reject(e); }
+    );
+  });
+}
+
+app.post("/api/transcribe", audioUpload.single("audio"), async (req, res) => {
+  const authUser = requireAuth(req, res);
+  if (!authUser) return;
+
+  const file = req.file;
+  if (!file || !file.buffer || !file.buffer.length) {
+    res.status(400).json({ error: "No audio was captured. Tap the mic, speak, then tap again to stop." });
+    return;
+  }
+  if (!ai && !GROQ_KEY) {
+    res.status(503).json({
+      error: "Voice transcription is not configured on the server (set GEMINI_API_KEY or GROQ_API_KEY).",
+    });
+    return;
+  }
+
+  const mime = String(file.mimetype || "audio/webm").split(";")[0].trim().toLowerCase() || "audio/webm";
+  // Whisper (Groq) accepts every format MediaRecorder produces and answers in
+  // ~1-2s, so it goes first; Gemini is the fallback when it is rate-limited.
+  const order = GROQ_KEY ? ["groq", "gemini"] : ["gemini"];
+  const errors = [];
+  for (const provider of order) {
+    try {
+      const job =
+        provider === "gemini"
+          ? transcribeWithGemini(file.buffer, mime)
+          : transcribeWithGroq(file.buffer, mime, file.originalname);
+      const text = await withTimeout(job, 20000, provider);
+      res.json({ text, provider });
+      return;
+    } catch (err) {
+      errors.push(provider + ": " + String((err && err.message) || err).slice(0, 160));
+    }
+  }
+  res.status(502).json({ error: "Could not transcribe the recording. " + errors.join(" | ") });
 });
 
 app.get("/api/auth/config", (req, res) => {
