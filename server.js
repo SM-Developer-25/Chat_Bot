@@ -720,6 +720,7 @@ function friendlyError(err) {
   const low = msg.toLowerCase();
   const status = err && err.status;
 
+  if (status === 504) return "The AI service took too long to respond. Please retry your message.";
   if (low.includes("no ai model available") || low.includes("out of capacity")) {
     return "All AI providers are busy right now. Please wait a moment and try again.";
   }
@@ -3008,6 +3009,9 @@ async function modelTurn(history, opts = {}, _retried = false) {
   const emptyRetried = {};
   let pi = 0;
   while (pi < order.length) {
+    if (opts.deadline && Date.now() >= opts.deadline - 300) {
+      throw Object.assign(new Error("Chat deadline exceeded"), {status:504});
+    }
     const p = order[pi];
     if (p === "openrouter" && !OPENROUTER_KEY) { pi++; continue; }
     if (p === "opencode" && !OPENCODE_KEY) { pi++; continue; }
@@ -3026,21 +3030,23 @@ async function modelTurn(history, opts = {}, _retried = false) {
       // Cap every provider attempt by the remaining request deadline so a slow
       // provider can never push the request past Vercel's 60s kill.
       const remaining = opts.deadline ? opts.deadline - Date.now() : Infinity;
-      const cap = (ms) => Math.max(4000, Math.min(ms, remaining));
-      const turn =
-        p === "openrouter"
-          ? await openRouterTurn(history, opts)
-          : p === "opencode"
-            ? await openCodeTurn(history, opts)
-            : p === "cloudflare"
-              ? await cloudflareTurn(history, opts)
-              : p === "pollinations"
-                ? await pollinationsTurn(history, opts)
-                : p === "groq"
-                  ? await withTimeout(groqTurn(history, opts), cap(30000), "groq")
-                  : p === "nvidia"
-                    ? await withTimeout(nvidiaTurn(history, opts), cap(hasImage ? 45000 : 25000), "nvidia")
-                    : await withTimeout(geminiTurn(history, opts), cap(opts.deep || hasImage ? 45000 : 40000), "gemini");
+      const providers = {openrouter:openRouterTurn, opencode:openCodeTurn,
+        cloudflare:cloudflareTurn, pollinations:pollinationsTurn, groq:groqTurn,
+        nvidia:nvidiaTurn, gemini:geminiTurn};
+      const attempt = {...opts};
+      let active = true;
+      for (const fn of ["onDelta","onReset"]) {
+        if (opts[fn]) attempt[fn] = (...args) => { if (active) opts[fn](...args); };
+      }
+      let turn;
+      try {
+        // A stalled first provider must leave room for fallback. Allow longer
+        // turns for files and research.
+        const cap = Math.min(remaining, opts.deep || hasImage ? 42000 : 30000);
+        turn = await withTimeout(providers[p](history, attempt), cap, p);
+      } finally {
+        active = false;
+      }
       if (badOutput.test(turn?.text || "")) {
         if (turn.toolCalls?.length) turn.text = "";
         else throw new Error("Invalid model output");
@@ -3107,7 +3113,7 @@ async function modelTurn(history, opts = {}, _retried = false) {
         minP = p;
       }
     }
-    if (minP && minWait <= 30000) {
+    if (minP && minWait <= 30000 && (!opts.deadline || Date.now()+minWait+5000 < opts.deadline)) {
       console.log(`[chat] all providers cooling down - waiting ${Math.ceil(minWait / 1000)}s for ${minP}`);
       await new Promise((r) => setTimeout(r, minWait + 300));
       delete providerCooldown[minP];
@@ -3134,6 +3140,20 @@ async function modelTurn(history, opts = {}, _retried = false) {
   throw lastErr || new Error("No AI model available.");
 }
 
+async function timedChat(session, opts, run = runModelTurn, budget = opts.deep ? 51000 : 38000) {
+  const parts = session.history.at(-1)?.parts || [];
+  if (!opts.deep && parts.length === 1 && parts[0].type === "text" &&
+      /^(?:hi+|hey+|hello+|hai|hye)(?:[ ,]+(?:chat(?:r|gpt)?|bot|shiyam ai))?[!.,?\s]*$/i.test(parts[0].text.trim())) {
+    return {reply:"Hi! How can I help you today?",images:[],pdfs:[],imageResults:[],usage:null};
+  }
+  // A late provider must never append to a rolled-back conversation.
+  const draft = {history: structuredClone(session.history)};
+  const request = {...opts, deadline:Date.now()+budget-500};
+  const result = await withTimeout(run(draft, request), budget, "chat");
+  session.history = draft.history;
+  return result;
+}
+
 async function runModelTurn(session, opts = {}) {
   const artifacts = { images: [], pdfs: [], files: [], imageResults: [] };
   let text = "";
@@ -3141,7 +3161,7 @@ async function runModelTurn(session, opts = {}) {
   let usage = { input: 0, output: 0 };
 
   // Deadline starts BEFORE live-search so the total stays under Vercel's 60s kill.
-  const deadline = Date.now() + (opts.deep ? 52000 : 45000);
+  const deadline = opts.deadline || Date.now() + (opts.deep ? 50000 : 37000);
   opts.deadline = deadline;
 
   // Server-side real-time guarantee: for time-sensitive questions the server
@@ -3566,16 +3586,6 @@ async function transcribeWithGroq(buffer, mime, filename) {
 }
 
 // Hard cap per provider: a provider retrying 503s must never stall the mic.
-function withTimeout(promise, ms, label) {
-  return new Promise((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error(label + " timed out")), ms);
-    promise.then(
-      (v) => { clearTimeout(t); resolve(v); },
-      (e) => { clearTimeout(t); reject(e); }
-    );
-  });
-}
-
 app.post("/api/transcribe", audioUpload.single("audio"), async (req, res) => {
   const authUser = requireAuth(req, res);
   if (!authUser) return;
@@ -3987,6 +3997,7 @@ app.post("/api/chat", upload.single("file"), async (req, res) => {
       res.setHeader("Connection", "keep-alive");
       res.setHeader("X-Accel-Buffering", "no");
       res.flushHeaders();
+      res.write(": connected " + " ".repeat(2048) + "\n\n");
       let clientGone = false;
       res.on("close", () => {
         if (!res.writableEnded) clientGone = true;
@@ -3998,7 +4009,7 @@ app.post("/api/chat", upload.single("file"), async (req, res) => {
         try {
           res.write(": ping\n\n");
         } catch (e) {}
-      }, 15000);
+      }, 10000);
       res.on("close", () => clearInterval(heartbeat));
       const origEnd = res.end.bind(res);
       res.end = (...args) => {
@@ -4024,7 +4035,7 @@ app.post("/api/chat", upload.single("file"), async (req, res) => {
       };
     }
 
-    const result = await runModelTurn(session, turnOpts);
+    const result = await timedChat(session, turnOpts);
     const modelMessage = {
       role: "model",
       text: result.reply,

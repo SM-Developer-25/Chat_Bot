@@ -2610,7 +2610,7 @@
         // Watchdog: on mobile a request can hang forever (network switch, app
         // backgrounded, dead connection) which used to leave the reply spinner
         // stuck and the send/mic buttons disabled for good. The server pings
-        // every 15s, so 45s without any bytes means the connection is dead.
+        // every 10s, so 45s without any bytes means the connection is dead.
         const wd = setInterval(() => {
           if (Date.now() - lastBeat <= 45000) return;
           timedOut = gotResponse ? "idle" : "connect";
@@ -2643,7 +2643,7 @@
             const dec = new TextDecoder();
             let buf = "";
             let done = null;
-            for (;;) {
+            while (!done) {
               const r = await reader.read();
               lastBeat = Date.now();
               if (r.done) break;
@@ -2678,6 +2678,7 @@
                   schedulePaint();
                 } else if (obj.type === "done") {
                   done = obj;
+                  break;
                 } else if (obj.type === "error") {
                   throw new Error(obj.error || "Request failed");
                 }
@@ -2851,7 +2852,7 @@
             // connection). Keep the message that was sent and re-sync in case
             // the answer still arrives.
             dropLive(chat);
-            showAlert("The reply timed out — your message was sent. Check your connection; the answer may still appear in a moment.");
+            showAlert("The reply stream stopped. Checking this chat for a saved answer…");
             renderAll();
             setTimeout(() => refreshChat(chat), 4000);
             setTimeout(() => refreshChat(chat), 15000);
