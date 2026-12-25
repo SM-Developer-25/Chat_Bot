@@ -912,6 +912,7 @@ async function geminiTurn(history, opts = {}) {
     model: opts.model || (String(TEXT_MODEL).startsWith("gemini") ? TEXT_MODEL : GEMINI_TEXT_MODEL),
     contents: historyToGemini(history, opts),
     config: {
+      abortSignal: opts.signal,
       systemInstruction: opts.noTools
         ? noToolsSystemInstruction(Boolean(opts.deep))
         : currentSystemInstruction(Boolean(opts.deep)),
@@ -994,7 +995,7 @@ async function groqTurn(history, opts = {}) {
           method: "POST",
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${GROQ_KEY}` },
           body: JSON.stringify(body),
-          signal: AbortSignal.timeout(45000),
+          signal: opts.signal || AbortSignal.timeout(45000),
         });
       } catch (err) {
         throw new Error("Groq is unreachable.");
@@ -1070,7 +1071,7 @@ async function nvidiaTurn(history, opts = {}) {
           method: "POST",
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
           body: JSON.stringify(body),
-          signal: AbortSignal.timeout(hasImage ? 40000 : 20000),
+          signal: opts.signal || AbortSignal.timeout(hasImage ? 40000 : 20000),
         });
       } catch (err) {
         lastErr = new Error("Nvidia is unreachable.");
@@ -1203,7 +1204,7 @@ function pollinationsRetryable(err) {
   );
 }
 
-async function pollinationsPostOnce(path, body) {
+async function pollinationsPostOnce(path, body, signal) {
   let res;
   try {
     const keyQ = POLLINATIONS_KEY ? `&key=${encodeURIComponent(POLLINATIONS_KEY)}&token=${encodeURIComponent(POLLINATIONS_KEY)}` : "";
@@ -1213,7 +1214,7 @@ async function pollinationsPostOnce(path, body) {
       method: "POST",
       headers,
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(30000),
+      signal: signal || AbortSignal.timeout(30000),
     });
   } catch (err) {
     throw new Error("The free AI service is unreachable.");
@@ -1258,12 +1259,12 @@ async function pollinationsGetOnce(flattened) {
   throw pollinationsHttpError(res.status, { error: { message: bodyText.slice(0, 300) || `status ${res.status}` } });
 }
 
-async function pollinationsTryOnce(route, body, flattened) {
+async function pollinationsTryOnce(route, body, flattened, signal) {
   if (route === "GET") {
     const text = await pollinationsGetOnce(flattened);
     return { text, toolCalls: [], usage: null };
   }
-  const res = await pollinationsPostOnce(route, body);
+  const res = await pollinationsPostOnce(route, body, signal);
   const data = await res.json().catch(() => ({}));
   const message = (data.choices && data.choices[0] && data.choices[0].message) || {};
   const text = extractText(message.content);
@@ -1282,31 +1283,26 @@ async function pollinationsTurn(history, opts = {}) {
   };
   const budget = {};
   const routes = ["/openai/v1/chat/completions", "/v1/chat/completions", "/openai"];
-  const started = Date.now();
   let lastErr = null;
 
-  for (let attempt = 0; attempt < 18; attempt++) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    opts.signal?.throwIfAborted();
     if (attempt > 0) {
       const waitSec = pollinationsWaitFor(lastErr, budget);
       if (waitSec < 0) break;
-      const elapsed = Date.now() - started;
-      if (elapsed + waitSec * 1000 > 100000) break;
+      if (waitSec > 2 || Date.now() + waitSec * 1000 + 2000 >= opts.deadline) break;
       console.warn(`[chat] pollinations waiting ${waitSec}s (attempt ${attempt} after ${lastErr && lastErr.status} ${String((lastErr && lastErr.message) || "").slice(0, 60)})`);
       await new Promise((r) => setTimeout(r, waitSec * 1000));
     }
     try {
       const rA = routes[attempt % routes.length];
       const rB = routes[(attempt + 1) % routes.length];
-      const settled = await Promise.allSettled([
-        pollinationsTryOnce(rA, body, flattened),
-        pollinationsTryOnce(rB, body, flattened),
-      ]);
-      const win = settled.find((s) => s.status === "fulfilled");
-      if (win) {
-        console.warn(`[chat] pollinations attempt ${attempt} succeeded via ${rA} + ${rB}`);
-        return win.value;
+      let reasons;
+      try {
+        return await Promise.any([rA,rB].map(route => pollinationsTryOnce(route, body, flattened, opts.signal)));
+      } catch (error) {
+        reasons = error.errors || [error];
       }
-      const reasons = settled.map((s) => s.reason).filter(Boolean);
       console.warn(
         `[chat] pollinations attempt ${attempt} (${rA} + ${rB}) -> ` +
           reasons.map((e) => `${e.status || ""} ${String(e.message || "").slice(0, 55)}`).join(" // ")
@@ -1340,13 +1336,13 @@ function addUsage(acc, u) {
   return { input: acc.input + n.input, output: acc.output + n.output };
 }
 
-async function openRouterRequest(pathName, body, attempt = 0, raw = false, keyIndex = 0) {
+async function openRouterRequest(pathName, body, attempt = 0, raw = false, keyIndex = 0, signal) {
   const key = OPENROUTER_KEYS[keyIndex] || OPENROUTER_KEY;
   const res = await fetch(`${OPENROUTER_BASE}${pathName}`, {
     method: "POST",
     headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(30000),
+    signal: signal || AbortSignal.timeout(30000),
   });
 
   if (raw && res.ok) return res;
@@ -1359,7 +1355,7 @@ async function openRouterRequest(pathName, body, attempt = 0, raw = false, keyIn
 
     if (isRateLimit) {
       if (keyIndex + 1 < OPENROUTER_KEYS.length) {
-        return openRouterRequest(pathName, body, attempt, raw, keyIndex + 1);
+        return openRouterRequest(pathName, body, attempt, raw, keyIndex + 1, signal);
       }
       const err = new Error(message);
       err.status = res.status;
@@ -1367,14 +1363,15 @@ async function openRouterRequest(pathName, body, attempt = 0, raw = false, keyIn
       throw err;
     }
 
-    const retryable = attempt < 3 && (inFlight402 || res.status >= 500);
+    const retryable = attempt < (signal ? 1 : 3) && (inFlight402 || res.status >= 500);
     if (retryable) {
       const retryAfter = Number(res.headers.get("retry-after"));
       let waitMs = 3000 * (attempt + 1);
       if (retryAfter > 0 && retryAfter <= 30) waitMs = retryAfter * 1000;
       if (inFlight402) waitMs = Math.max(waitMs, 2500 * (attempt + 1));
+      if (signal && waitMs > 3000) throw Object.assign(new Error(message), {status: res.status});
       await new Promise((r) => setTimeout(r, waitMs));
-      return openRouterRequest(pathName, body, attempt + 1, raw, keyIndex);
+      return openRouterRequest(pathName, body, attempt + 1, raw, keyIndex, signal);
     }
     const err = new Error(message);
     err.status = res.status;
@@ -1383,7 +1380,7 @@ async function openRouterRequest(pathName, body, attempt = 0, raw = false, keyIn
   return raw ? res : data;
 }
 
-async function openCodeRequest(pathName, body) {
+async function openCodeRequest(pathName, body, signal) {
   if (!OPENCODE_KEY) {
     const err = new Error("No OpenCode API key configured.");
     err.status = 401;
@@ -1393,7 +1390,7 @@ async function openCodeRequest(pathName, body) {
     method: "POST",
     headers: { Authorization: `Bearer ${OPENCODE_KEY}`, "Content-Type": "application/json" },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(30000),
+    signal: signal || AbortSignal.timeout(30000),
   });
 
   const data = await res.json().catch(() => ({}));
@@ -1464,11 +1461,11 @@ async function openRouterTurn(history, opts = {}) {
       if (!noTools) body.tools = OPENROUTER_TOOLS;
       if (opts.onDelta) {
         body.stream = true;
-        const res = await openRouterRequest("/chat/completions", body, 0, true);
+        const res = await openRouterRequest("/chat/completions", body, 0, true, 0, opts.signal);
         const { text, toolCalls, finishReason } = await readOpenAiStream(res, opts.onDelta);
         return { text, toolCalls, finishReason, usage: null };
       }
-      const data = await openRouterRequest("/chat/completions", body);
+      const data = await openRouterRequest("/chat/completions", body, 0, false, 0, opts.signal);
       const message = (data.choices && data.choices[0] && data.choices[0].message) || {};
       const finishReason = data.choices && data.choices[0] && data.choices[0].finish_reason;
       return { ...parseOpenAiToolMessage(message), finishReason, usage: data.usage };
@@ -1522,7 +1519,7 @@ async function openCodeTurn(history, opts = {}) {
         max_tokens: Number(process.env.MAX_TOKENS) || 8192,
       };
       if (!noTools) body.tools = OPENROUTER_TOOLS;
-      const data = await openCodeRequest("/chat/completions", body);
+      const data = await openCodeRequest("/chat/completions", body, opts.signal);
       const message = (data.choices && data.choices[0] && data.choices[0].message) || {};
       const finishReason = data.choices && data.choices[0] && data.choices[0].finish_reason;
       return { ...parseOpenAiToolMessage(message), finishReason, usage: data.usage };
@@ -1539,7 +1536,7 @@ async function openCodeTurn(history, opts = {}) {
   throw lastErr || new Error("No AI model available.");
 }
 
-async function cloudflareRequest(pathName, body, raw = false) {
+async function cloudflareRequest(pathName, body, raw = false, signal) {
   if (!CLOUDFLARE_READY) {
     const err = new Error("Cloudflare Workers AI is not configured.");
     err.status = 401;
@@ -1549,7 +1546,7 @@ async function cloudflareRequest(pathName, body, raw = false) {
     method: "POST",
     headers: { Authorization: `Bearer ${CLOUDFLARE_API_TOKEN}`, "Content-Type": "application/json" },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(30000),
+    signal: signal || AbortSignal.timeout(30000),
   });
 
   if (raw && res.ok) return res;
@@ -1688,12 +1685,12 @@ async function cloudflareTurn(history, opts = {}) {
   };
   if (opts.onDelta) {
     body.stream = true;
-    const res = await cloudflareRequest("/v1/chat/completions", body, true);
+    const res = await cloudflareRequest("/v1/chat/completions", body, true, opts.signal);
     const { text, toolCalls, finishReason } = await readOpenAiStream(res, opts.onDelta);
     return { text, toolCalls, finishReason, usage: null };
   }
   try {
-    const data = await cloudflareRequest("/v1/chat/completions", body);
+    const data = await cloudflareRequest("/v1/chat/completions", body, false, opts.signal);
     const message = (data.choices && data.choices[0] && data.choices[0].message) || {};
     const finishReason = data.choices && data.choices[0] && data.choices[0].finish_reason;
     return { ...parseOpenAiToolMessage(message), finishReason, usage: data.usage || (data.result && data.result.usage) };
@@ -2341,7 +2338,7 @@ async function preSearchLive(query) {
   if (!q) return [];
   const engines = [searchWebDuckDuckGo(q), searchWebBing(q)];
   if (String(process.env.TAVILY_API_KEY || "").trim()) engines.unshift(searchWebTavily(q));
-  const settled = await Promise.allSettled(engines);
+  const settled = await Promise.allSettled(engines.map(job => withTimeout(job, 4200, "search")));
   const merged = [];
   const seen = new Set();
   const pools = [];
@@ -2620,12 +2617,12 @@ async function ensureLiveData(session) {
     // Multi-angle search: try up to 3 query angles, keep the first that
     // returns relevant results. Name-free canonical queries come first.
     // Hard cap: live-search never eats more than ~20s of the request budget.
-    const searchDeadline = Date.now() + 20000;
+    const searchDeadline = Date.now() + 10500;
     let results = [];
     let usedQuery = "";
     let searchErr = null;
     for (const q of queries.slice(0, 3)) {
-      if (Date.now() > searchDeadline) break;
+      if (Date.now() + 3000 > searchDeadline) break;
       try {
         const rawResults = await preSearchLive(q);
         // Officeholder: STRICT filtering - a wrong-person page is worse than none.
@@ -2644,7 +2641,7 @@ async function ensureLiveData(session) {
     let block;
     if (results.length) {
       // Fetch real page content for the best results (officeholder: always).
-      const remaining = Math.max(4000, searchDeadline - Date.now());
+      const remaining = Math.max(100, searchDeadline - Date.now());
       const pages = await fetchTopPages(results, office ? 2 : 1, Math.min(office ? 14000 : 9000, remaining));
       const pageSections = pages
         .map((p, i) => `--- PAGE ${i + 1}: ${p.url} ---\n${String(p.text).slice(0, 2500)}`)
@@ -2984,6 +2981,34 @@ function withTimeout(promise, ms, label) {
   });
 }
 
+// Split the first-response budget between configured backends. Streaming
+// text earns the rest of the request budget, without extending the deadline.
+async function attemptProvider(provider, history, opts, name, firstMs, totalMs) {
+  const controller = new AbortController();
+  const attempt = {...opts, signal:controller.signal};
+  if (name !== PROVIDER) delete attempt.model;
+  let timer, active = true, started = false;
+  const stalled = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(Object.assign(new Error(name+" timeout after "+firstMs+"ms"), {status:504})), firstMs);
+  });
+  if (opts.onDelta) attempt.onDelta = text => {
+    if (!active || !text) return;
+    if (!started && String(text).trim()) {
+      started = true;
+      clearTimeout(timer);
+    }
+    opts.onDelta(text);
+  };
+  if (opts.onReset) attempt.onReset = () => { if (active) opts.onReset(); };
+  try {
+    return await withTimeout(Promise.race([provider(history, attempt), stalled]), totalMs, name);
+  } finally {
+    active = false;
+    clearTimeout(timer);
+    controller.abort();
+  }
+}
+
 async function modelTurn(history, opts = {}, _retried = false) {
   history = boundHistory(history);
   const hasImage = historyHasImage(history);
@@ -2998,7 +3023,7 @@ async function modelTurn(history, opts = {}, _retried = false) {
     : PROVIDER === "openrouter"
       ? ["openrouter", "opencode", "gemini", "nvidia", "groq", "cloudflare", "pollinations"]
       : PROVIDER === "gemini"
-        ? ["gemini", "openrouter", "opencode", "nvidia", "groq", "cloudflare", "pollinations"]
+        ? ["gemini", "cloudflare", "openrouter", "opencode", "nvidia", "groq", "pollinations"]
         : PROVIDER === "cloudflare"
           ? ["cloudflare", "openrouter", "opencode", "gemini", "nvidia", "groq", "pollinations"]
           : ["openrouter", "opencode", "gemini", "nvidia", "groq", "cloudflare", "pollinations"];
@@ -3033,20 +3058,13 @@ async function modelTurn(history, opts = {}, _retried = false) {
       const providers = {openrouter:openRouterTurn, opencode:openCodeTurn,
         cloudflare:cloudflareTurn, pollinations:pollinationsTurn, groq:groqTurn,
         nvidia:nvidiaTurn, gemini:geminiTurn};
-      const attempt = {...opts};
-      let active = true;
-      for (const fn of ["onDelta","onReset"]) {
-        if (opts[fn]) attempt[fn] = (...args) => { if (active) opts[fn](...args); };
-      }
-      let turn;
-      try {
-        // A stalled first provider must leave room for fallback. Allow longer
-        // turns for files and research.
-        const cap = Math.min(remaining, opts.deep || hasImage ? 42000 : 30000);
-        turn = await withTimeout(providers[p](history, attempt), cap, p);
-      } finally {
-        active = false;
-      }
+      const configured = {gemini:GEMINI_KEY, cloudflare:CLOUDFLARE_READY,
+        openrouter:OPENROUTER_KEY, opencode:OPENCODE_KEY, nvidia:NVIDIA_KEYS.length,
+        groq:GROQ_KEY, pollinations:POLLINATIONS_KEY};
+      const backup = order.slice(pi+1).some(key => configured[key] && !(providerCooldown[key] > Date.now()));
+      const total = Math.max(1, Math.min(remaining - 100, 50000));
+      const first = backup ? Math.min(opts.deep || hasImage ? 15000 : 8500, Math.ceil(total/2)) : total;
+      const turn = await attemptProvider(providers[p], history, opts, p, first, total);
       if (badOutput.test(turn?.text || "")) {
         if (turn.toolCalls?.length) turn.text = "";
         else throw new Error("Invalid model output");
@@ -3093,8 +3111,8 @@ async function modelTurn(history, opts = {}, _retried = false) {
         providerCooldown[p] = Date.now() + 60 * 1000;
         console.warn(`[chat] ${p} is overloaded - skipping it for 60 seconds`);
       } else if (/provider timeout|timeout after/i.test(msg)) {
-        providerCooldown[p] = Date.now() + 3 * 60 * 1000;
-        console.warn(`[chat] ${p} timed out - skipping it for 3 minutes`);
+        providerCooldown[p] = Date.now() + 15000;
+        console.warn(`[chat] ${p} timed out - skipping it for 15 seconds`);
       }
       lastErr = err;
       pi++;
@@ -3113,7 +3131,7 @@ async function modelTurn(history, opts = {}, _retried = false) {
         minP = p;
       }
     }
-    if (minP && minWait <= 30000 && (!opts.deadline || Date.now()+minWait+5000 < opts.deadline)) {
+    if (minP && minWait <= 1000 && (!opts.deadline || Date.now()+minWait+5000 < opts.deadline)) {
       console.log(`[chat] all providers cooling down - waiting ${Math.ceil(minWait / 1000)}s for ${minP}`);
       await new Promise((r) => setTimeout(r, minWait + 300));
       delete providerCooldown[minP];
@@ -3370,7 +3388,7 @@ async function runModelTurn(session, opts = {}) {
   // Officeholder verification: after the draft answer, one automatic fact-check
   // turn checks the answer against the sources and corrects it if unsupported.
   // Runs on a COPY of history so the conversation stays clean. Accuracy first.
-  if (text && officeholderQuestion && liveEvidence && Date.now() < deadline + 6000) {
+  if (text && officeholderQuestion && liveEvidence && Date.now() + 4500 < deadline) {
     try {
       const verifyPrompt =
         `VERIFY YOUR LAST ANSWER before it is shown to the user. Question: "${cleanUserText.slice(0, 300)}"\n` +
@@ -3388,10 +3406,10 @@ async function runModelTurn(session, opts = {}) {
         { role: "model", parts: [{ type: "text", text }] },
         { role: "user", parts: [{ type: "text", text: verifyPrompt }] },
       ];
-      const verifyOpts = { ...opts, onDelta: undefined, onReset: undefined };
+      const verifyOpts = { ...opts, deadline: deadline - 1200, onDelta: undefined, onReset: undefined };
 
       // Allow the verifier one round of real tool calls (it may re-search).
-      for (let v = 0; v < 3 && Date.now() < deadline + 4000; v++) {
+      for (let v = 0; v < 3 && Date.now() + 3000 < deadline; v++) {
         const verifyTurn = await modelTurn(verifyHistory, verifyOpts);
         usage = addUsage(usage, verifyTurn.usage);
         if (verifyTurn.toolCalls && verifyTurn.toolCalls.length) {
@@ -3401,7 +3419,7 @@ async function runModelTurn(session, opts = {}) {
           const vResults = await Promise.all(
             verifyTurn.toolCalls.map(async (tc) => {
               try {
-                return await executeTool(tc, { images: [], pdfs: [], files: [], imageResults: [] }, { userText: cleanUserText });
+                return await withTimeout(executeTool(tc, { images: [], pdfs: [], files: [], imageResults: [] }, { userText: cleanUserText }), Math.max(1, verifyOpts.deadline - Date.now()), "verification");
               } catch (err) {
                 return { status: "error", error: String(err.message || err).slice(0, 300) };
               }
