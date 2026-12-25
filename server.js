@@ -157,7 +157,7 @@ const SYSTEM_INSTRUCTION = [
   "Call fetch_page to read the full content of a specific URL the user provides or any search result you need more detail from.",
   "Call search_images for ANY image of a real or existing subject: characters (Doraemon, superheroes, anime), animals, people, places, food, products, cars, landmarks - including when the user says 'generate', 'make', 'show', or 'find' an image of them. Real web photos are always preferred for existing things. Do this FIRST.",
   "Call generate_image ONLY when the user explicitly asks for original artwork, abstract art, fantasy scenes, logos, stickers, memes, or 'draw/design/create an illustration' of something that does not already exist. Write a rich English prompt covering subject, style, lighting, colors, and composition.",
-  'Call create_pdf whenever the user asks to export, save, download, print, or "make a PDF" of any content (study plan, report, notes, resume, recipe, checklist, essay, etc.). Put the complete document body in `content` as Markdown - full and well structured with #, ##, ###, - , 1. , **bold**, > quotes and --- separators - never a summary. Give it a clear `title`.',
+  "The app generates downloadable PDFs from your document text. For PDF requests write the finished document with a heading and structured Markdown. Do not claim an attachment exists or say PDFs are unsupported. The app also offers Export below each reply.",
   "When the user attaches a file, its text content is included in their message automatically - read it carefully and answer questions about it, quoting specifics. If they attach an image, describe and analyze what you see.",
   "PROBLEM-SOLVING BRAIN - for math, arithmetic, logic puzzles, riddles, coding, debugging, planning, algorithms, or any multi-step problem: (1) restate the goal in one line, (2) break the problem into ordered steps and work through them step by step, showing your reasoning, (3) do every calculation carefully - write each one out, never do mental shortcuts on numbers, (4) verify: plug your answer back into the original question and sanity-check it, (5) put the FINAL ANSWER first in bold, then show the working below. For coding problems give complete runnable code in a code block plus how to run it. For word/logic puzzles list what is known, what is asked, and eliminate possibilities one by one. If the problem needs any fact from the real world, call search_web first. Never skip verification and never guess an answer you have not checked.",
   "When you use search_web, fetch_page, or search_images, cite sources with Markdown links where helpful.",
@@ -228,7 +228,7 @@ function noToolsSystemInstruction(deep) {
       " For any other time-sensitive fact, do not guess from memory - say you cannot verify it right now."
     );
   const critical =
-    "CRITICAL - YOU HAVE NO TOOLS IN THIS CHAT: you cannot search the web, fetch pages, generate images, or create PDFs, and you must never claim you did. " +
+    "CRITICAL - YOU HAVE NO TOOLS IN THIS CHAT: you cannot search the web, fetch pages, or generate images. The app itself creates PDFs and Office files from your text. Write the full document when requested. " +
     "Date and time questions are the exception: today's date and the current time are provided at the top of your instructions - always answer date/day/time questions directly with them and never refuse those. " +
     "If the conversation already contains web search results, answer from them and cite their URLs. " +
     "If it does not and the question is time-sensitive (politics, who holds office now, news, prices, scores, dates of recent events), do NOT answer from memory - reply only that you cannot verify current information right now. For officeholder questions specifically: never name a person from memory without web evidence in this conversation - saying you could not verify is always better than naming a possibly-stale person.\n\n";
@@ -315,7 +315,6 @@ const GEMINI_TOOLS = [
   {
     functionDeclarations: [
       TOOL_PARAMETERS.generate_image,
-      TOOL_PARAMETERS.create_pdf,
       TOOL_PARAMETERS.search_web,
       TOOL_PARAMETERS.search_images,
       TOOL_PARAMETERS.fetch_page,
@@ -323,7 +322,7 @@ const GEMINI_TOOLS = [
   },
 ];
 
-const OPENROUTER_TOOLS = ["generate_image", "create_pdf", "search_web", "search_images", "fetch_page"].map((key) => ({
+const OPENROUTER_TOOLS = ["generate_image", "search_web", "search_images", "fetch_page"].map((key) => ({
   type: "function",
   function: {
     name: TOOL_PARAMETERS[key].name,
@@ -3878,6 +3877,75 @@ function requestedFile(message){
   return "";
 }
 
+function pdfIntent(text) {
+  const q = String(text||"").trim();
+  if (!/\bpdf\b/i.test(q)) return null;
+  const direct = q.match(/^(?:(?:please|can you|could you)\s+)*(?:create|make|generate|save|export|convert|write|give me)\s+(?:(?:me|a|an|this|the|following|text|as|to|into|in)\s+)*pdf(?:\s+(?:file|containing|with|the|following|text|content|saying))*\s*[:\n]\s*([\s\S]+)$/i);
+  if (direct) return {content:direct[1]};
+  const rest=q.toLowerCase().replace(/[.,!?]/g," ").split(/\s+/).filter(Boolean);
+  const simple=rest.every(w=>/^(please|pls|can|you|could|would|i|want|need|create|give|me|make|generate|save|download|export|turn|convert|this|that|it|the|your|last|above|previous|response|answer|text|as|in|into|to|a|an|pdf|file|format|document|of|for|send)$/.test(w));
+  if(simple) return {previous:true};
+  if (/^(?:a\s+)?pdf\s+(?:on|about|for|of|with)\b/i.test(q) || requestedFile(q)==="pdf") return {draft:true};
+  return null;
+}
+
+function pdfRefusal(text) {
+  return /(?:cannot|can't|can’t|unable|not (?:capable|able)|don't have|do not have)[^\n.]{0,130}\bpdf\b/i.test(String(text).slice(0,350));
+}
+
+async function renderDownloadPdf(title,content){
+  return new Promise((resolve,reject)=>{
+    const doc=new PDFDocument({size:"A4",margin:56,info:{Title:title,Author:"Shiyam AI"}});
+    const chunks=[];
+    doc.on("data",chunk=>chunks.push(chunk));
+    doc.on("error",reject);
+    doc.on("end",()=>resolve(Buffer.concat(chunks)));
+    const lines=content.split(/\r?\n/);
+    if(lines.length>1 && lines[0].replace(/^#\s+/,"").trim()===title) lines.shift();
+    renderPdfBody(doc,title,lines.join("\n").trim());
+    doc.end();
+  });
+}
+
+async function pdfReply(session,intent,options){
+  const plain=reply=>({reply,images:[],pdfs:[],imageResults:[],usage:null});
+  let body=intent.content;
+  let result;
+  if (intent.previous) {
+    const last=session.messages.slice(0,-1).findLast(m=>m.role==="model" && m.text);
+    body=last?.documentText || last?.text;
+    if (!body || pdfRefusal(body) || last?.needsContent) {
+      return {...plain("What should the PDF contain? Send a topic or paste your text after “Create PDF:”. You can also use Create file above."), awaitingPdfTopic:true, needsContent:true};
+    }
+  }
+  if(intent.draft){
+    const draft={history:structuredClone(session.history)};
+    const part=draft.history.at(-1).parts.find(p=>p.type==="text");
+    part.text="Write the complete document body in Markdown for this request. The app handles PDF rendering and download. Return the document only. Do not discuss file creation, tools or download links.\nRequest: "+part.text;
+    result=await timedChat(draft,{...options,onDelta:undefined,onReset:undefined});
+    body=result.reply;
+    if(!body || pdfRefusal(body) || /^I (?:couldn't|could not) verify/i.test(body)){
+      return {...plain("I couldn't prepare the document text. You can still use Create file to save your own text as a PDF."),needsContent:true};
+    }
+  }
+  const title=(body.match(/^#\s+(.+)$/m)?.[1] || (intent.draft ? session.title : "Document") || "Document").slice(0,100);
+  if(body.length>60000 || /[\u0900-\u1fff\u3000-\ud7ff]/.test(title+body)){
+    return {...plain(body), needsContent:true, alternate:"docx"};
+  }
+  const reply=result || plain("Use Download PDF below to save the document.");
+  try{
+    const bytes=await renderDownloadPdf(title,body);
+    if(bytes.subarray(0,5).toString()!=="%PDF-" || !bytes.subarray(-64).includes("%%EOF")) throw Error("Incomplete PDF");
+    reply.documentText=body;
+    reply.documentTitle=title;
+    reply.pdfBytes=bytes.toString("base64");
+    return reply;
+  }catch(err){
+    console.warn("[pdf] rendering failed",err.name);
+    return {...plain("PDF generation failed. Your text is below so you can retry with Export.\n\n"+body),needsContent:true,documentText:body};
+  }
+}
+
 // Export a completed answer or user-supplied text without a model request.
 app.post("/api/export", async (req,res)=>{
   if (!requireAuth(req,res)) return;
@@ -3895,15 +3963,7 @@ app.post("/api/export", async (req,res)=>{
   try {
     let bytes;
     if(format==="pdf"){
-      bytes=await new Promise((resolve,reject)=>{
-        const doc=new PDFDocument({size:"A4",margin:56,info:{Title:title,Author:"Shiyam AI"}});
-        const chunks=[];
-        doc.on("data",chunk=>chunks.push(chunk));
-        doc.on("error",reject);
-        doc.on("end",()=>resolve(Buffer.concat(chunks)));
-        renderPdfBody(doc,title,content);
-        doc.end();
-      });
+      bytes=await renderDownloadPdf(title,content);
     }else if(format==="txt" || format==="md"){
       bytes=Buffer.from((format==="md"?"# ":"")+title+"\n\n"+content);
     }else{
@@ -4103,8 +4163,12 @@ app.post("/api/chat", upload.single("file"), async (req, res) => {
       };
     }
 
-    const format = requestedFile(session.messages.at(-1)?.text || "");
-    if (format && format !== "pdf") {
+    const latest = session.messages.at(-1);
+    let intent = !file && !latest?.attachments?.length && pdfIntent(latest?.text);
+    if (!intent && !file && session.messages.at(-2)?.awaitingPdfTopic && !requestedFile(latest?.text) &&
+        !/^(?:cancel|no|stop|never mind|nevermind)\b/i.test(latest?.text || "")) intent={draft:true};
+    const format = intent ? "pdf" : requestedFile(latest?.text || "");
+    if (format && !intent) {
       const user = session.history.at(-1);
       const guide = format === "pptx"
         ? "Create the presentation content directly. Use ## headings, one per slide, and up to four short bullet lines per slide. The app adds a cover slide. Do not provide scripts, fake links, or slide-making instructions."
@@ -4113,11 +4177,15 @@ app.post("/api/chat", upload.single("file"), async (req, res) => {
         user.parts.push({type:"text",text:guide+" The app provides an Export button. Do not call create_pdf.",exportGuide:true});
       }
     }
-    const result = await timedChat(session, turnOpts);
+    const result = intent ? await pdfReply(session,intent,turnOpts) : await timedChat(session, turnOpts);
     const modelMessage = {
       role: "model",
       text: result.reply,
-      exportFormat: format,
+      exportFormat: result.alternate || (result.needsContent ? "" : format),
+      documentTitle: result.documentTitle,
+      documentText: result.documentText && result.documentText !== result.reply ? result.documentText : undefined,
+      needsContent: result.needsContent,
+      awaitingPdfTopic: result.awaitingPdfTopic,
       images: result.images,
       pdfs: result.pdfs,
       imageResults: result.imageResults || [],
@@ -4128,18 +4196,20 @@ app.post("/api/chat", upload.single("file"), async (req, res) => {
     session.messages.push(modelMessage);
     session.updatedAt = Date.now();
     saveSessions();
+    // Only the immediate response carries bytes. Saved chats can regenerate on demand.
+    const outgoing = result.pdfBytes ? {...modelMessage,pdfBytes:result.pdfBytes} : modelMessage;
 
     if (wantStream) {
       sseSend({
         type: "done",
         sessionId: session.id,
         title: session.title,
-        message: modelMessage,
+        message: outgoing,
         usage: result.usage || null,
       });
       res.end();
     } else {
-      res.json({ sessionId: session.id, title: session.title, message: modelMessage, usage: result.usage || null });
+      res.json({ sessionId: session.id, title: session.title, message: outgoing, usage: result.usage || null });
     }
   } catch (err) {
     if (session.history.length > historyBefore) session.history.length = historyBefore;

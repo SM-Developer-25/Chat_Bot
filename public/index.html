@@ -2341,9 +2341,11 @@
         $("formatTip").textContent=types.value==="pptx"?"The title becomes a cover slide. Start each section with ## followed by its heading. Long sections split automatically.":types.value==="pdf"?"For Tamil or other non-Latin text, choose Word to preserve characters.":"You can edit this copy without changing the chat.";
       }
       types.onchange=tip;
-      function openFile(text,format){
+      let readyPdf=null;
+      function openFile(text,format,title,bytes){
+        readyPdf=bytes || null;
         types.value=format || "pdf";
-        $("fileTitle").value=(activeChat()?.title || "Document").slice(0,120);
+        $("fileTitle").value=(title || activeChat()?.title || "Document").slice(0,120);
         $("fileBody").value=text;
         $("fileError").textContent="";
         tip();
@@ -2351,6 +2353,7 @@
       }
       $("createFile").onclick=()=>openFile(input.value);
       $("fileCancel").onclick=()=>dialog.close();
+      $("fileForm").oninput=()=>{readyPdf=null;};
       $("fileForm").onsubmit=async ev=>{
         ev.preventDefault();
         const title=$("fileTitle").value.trim(),content=$("fileBody").value,format=types.value;
@@ -2361,9 +2364,14 @@
         try{
           if(format==="pdf" && /[\u0900-\u1fff\u3000-\ud7ff]/.test(title+content))
             throw Error("Choose Word for this script. The PDF font cannot render it correctly.");
+          let blob;
+          if(readyPdf && format==="pdf"){
+            blob=new Blob([Uint8Array.from(atob(readyPdf),c=>c.charCodeAt(0))],{type:"application/pdf"});
+          }else{
           const res=await fetch("/api/export",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({title,content,format})});
           if(!res.ok)throw Error((await res.json().catch(()=>({}))).error || "Could not export this document.");
-          const blob=await res.blob();
+          blob=await res.blob();
+          }
           if(blob.type.includes("text/html"))throw Error("Please sign in again or update the app.");
           if(NATIVE){
             const plugin=window.Capacitor.registerPlugin ? window.Capacitor.registerPlugin("DocumentSave") : nativePlugin("DocumentSave");
@@ -2463,12 +2471,22 @@
           shareBtn.addEventListener("click", () => copyText(msg.text || "", shareBtn));
 
           actions.append(copyBtn, speakBtn, upBtn, downBtn, retryBtn, shareBtn);
+          if(msg.documentTitle){
+            const save=document.createElement("button");
+            save.className="mini-btn export-file";
+            save.textContent="Download PDF";
+            save.onclick=()=>{
+              openFile(msg.documentText || msg.text,"pdf",msg.documentTitle,msg.pdfBytes);
+              $("fileForm").requestSubmit();
+            };
+            actions.prepend(save);
+          }
           if(msg.text){
             const exportFile=document.createElement("button");
             exportFile.className="mini-btn export-file";
-            exportFile.textContent=msg.exportFormat ? "Export " + msg.exportFormat.toUpperCase() : "Export";
+            exportFile.textContent=msg.documentTitle ? "Edit & export" : msg.exportFormat ? "Export " + msg.exportFormat.toUpperCase() : "Export";
             exportFile.title="Save as PDF, PowerPoint, Word, Markdown or text";
-            exportFile.onclick=()=>openFile(msg.text,msg.exportFormat);
+            exportFile.onclick=()=>openFile(msg.documentText || msg.text,msg.exportFormat,msg.documentTitle);
             actions.appendChild(exportFile);
           }
           col.appendChild(actions);
