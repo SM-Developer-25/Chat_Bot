@@ -1938,7 +1938,7 @@ function renderPdfBody(doc, title, content) {
     .fillColor("#6b7280")
     .font("Helvetica")
     .fontSize(9.5)
-    .text(`Generated ${new Date().toLocaleString()}  ·  Lumina AI Chatbot`, { width });
+    .text(`Generated ${new Date().toLocaleString()}  ·  Shiyam AI`, { width });
   doc.moveDown(0.55);
 
   const divY = doc.y + 2;
@@ -2046,7 +2046,7 @@ function createPdf(title, content) {
       const doc = new PDFDocument({
         size: "A4",
         margin: 56,
-        info: { Title: safeTitle, Author: "Lumina AI Chatbot", Creator: "Lumina AI Chatbot" },
+        info: { Title: safeTitle, Author: "Shiyam AI", Creator: "Shiyam AI" },
       });
       const stream = fs.createWriteStream(filePath);
       doc.pipe(stream);
@@ -3868,6 +3868,56 @@ app.patch("/api/sessions/:id", (req, res) => {
   res.json({ ok: true, id: session.id, title: session.title });
 });
 
+function requestedFile(message){
+  if (!/\b(make|build|create|prepare|generate|give|export|write|download|save|turn|convert|need|want|design)\b/i.test(message)) return "";
+  if (/\b(pptx?|power\s*point|slides?|slide\s*deck|presentation)\b/i.test(message)) return "pptx";
+  if (/\b(docx|word (?:file|document))\b/i.test(message)) return "docx";
+  if (/\bpdf\b/i.test(message)) return "pdf";
+  if (/\b(markdown file|md file)\b/i.test(message)) return "md";
+  if (/\b(text file|txt)\b/i.test(message)) return "txt";
+  return "";
+}
+
+// Export a completed answer or user-supplied text without a model request.
+app.post("/api/export", async (req,res)=>{
+  if (!requireAuth(req,res)) return;
+  const {format,title,content}=req.body || {};
+  const types={
+    pdf:"application/pdf",
+    pptx:"application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    docx:"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    txt:"text/plain; charset=utf-8",md:"text/markdown; charset=utf-8"
+  };
+  if(typeof format!=="string" || !Object.hasOwn(types,format) ||
+    typeof content!=="string" || !content.trim() || content.length>60000 ||
+    typeof title!=="string" || !title.trim() || title.length>120)
+    return res.status(400).json({error:"Choose a supported format, title and 1–60,000 characters of text."});
+  try {
+    let bytes;
+    if(format==="pdf"){
+      bytes=await new Promise((resolve,reject)=>{
+        const doc=new PDFDocument({size:"A4",margin:56,info:{Title:title,Author:"Shiyam AI"}});
+        const chunks=[];
+        doc.on("data",chunk=>chunks.push(chunk));
+        doc.on("error",reject);
+        doc.on("end",()=>resolve(Buffer.concat(chunks)));
+        renderPdfBody(doc,title,content);
+        doc.end();
+      });
+    }else if(format==="txt" || format==="md"){
+      bytes=Buffer.from((format==="md"?"# ":"")+title+"\n\n"+content);
+    }else{
+      bytes=require("./office").office(format,title,content);
+    }
+    res.setHeader("Cache-Control","private, no-store");
+    res.setHeader("Content-Type",types[format]);
+    res.setHeader("Content-Disposition",'attachment; filename="Shiyam-AI.'+format+'"');
+    res.send(bytes);
+  }catch(err){
+    res.status(422).json({error:err.message==="Please shorten the text to under 100 slides."?err.message:"Export failed. Try a shorter document."});
+  }
+});
+
 app.post("/api/chat", upload.single("file"), async (req, res) => {
   const authUser = requireAuth(req, res);
   if (!authUser) return;
@@ -4053,10 +4103,21 @@ app.post("/api/chat", upload.single("file"), async (req, res) => {
       };
     }
 
+    const format = requestedFile(session.messages.at(-1)?.text || "");
+    if (format && format !== "pdf") {
+      const user = session.history.at(-1);
+      const guide = format === "pptx"
+        ? "Create the presentation content directly. Use ## headings, one per slide, and up to four short bullet lines per slide. The app adds a cover slide. Do not provide scripts, fake links, or slide-making instructions."
+        : "Provide the finished document content directly, with no preamble or fake links.";
+      if (user?.role === "user" && !user.parts.some(p => p.exportGuide)) {
+        user.parts.push({type:"text",text:guide+" The app provides an Export button. Do not call create_pdf.",exportGuide:true});
+      }
+    }
     const result = await timedChat(session, turnOpts);
     const modelMessage = {
       role: "model",
       text: result.reply,
+      exportFormat: format,
       images: result.images,
       pdfs: result.pdfs,
       imageResults: result.imageResults || [],
@@ -4128,7 +4189,7 @@ app.use((err, req, res, next) => {
 
 function startServer(port = PORT) {
   const server = app.listen(port, () => {
-    console.log(`Lumina AI Chatbot running at http://localhost:${port}`);
+    console.log(`Shiyam AI running at http://localhost:${port}`);
     console.log(`Provider: ${PROVIDER || "none"} | Text model: ${TEXT_MODEL} | Image model: ${IMAGE_MODEL}`);
     if (!API_KEY) {
       console.log("WARNING: no API key configured - copy .env.example to .env and add OPENCODE_API_KEY, OPENROUTER_API_KEY, CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID, or GEMINI_API_KEY.");

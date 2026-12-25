@@ -1547,9 +1547,40 @@
     @media(max-height:480px){.empty .composer-inner>.chips{display:none}.welcome{padding-top:0}}
     @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 
+    #fileDialog{background:var(--bg);color:var(--text);width:min(520px,94vw);max-height:88dvh;overflow:auto;border:1px solid var(--border);border-radius:22px;padding:22px}
+    #fileDialog::backdrop{background:#0008}
+    #fileForm h2{margin:0;font-size:21px}
+    #fileForm label{display:block;font-size:14px;margin:16px 0 6px}
+    #fileForm :is(select,input,textarea){display:block;width:100%;margin-top:6px;background:var(--panel);border:1px solid var(--border);border-radius:12px;color:var(--text);padding:11px;font:inherit;font-size:16px;resize:vertical}
+    #fileForm small{color:var(--muted)}
+    #fileForm div{display:flex;gap:10px;justify-content:flex-end}
+    #fileForm button{border:0;border-radius:24px;background:var(--panel);color:var(--text);padding:10px 18px;cursor:pointer}
+    #fileForm #fileSave{background:var(--send-bg);color:var(--send-fg)}
+    #fileError{color:var(--danger);font-size:14px}
+    .bot-actions{flex-wrap:wrap}
+    .mini-btn.export-file{width:auto;padding:0 10px;border:1px solid var(--border);border-radius:18px;font-size:13px}
+    #createFile{color:var(--text);font-size:13px;cursor:pointer;border:1px solid var(--border);border-radius:20px;background:transparent;padding:7px 12px;white-space:nowrap}
+    @media(max-width:540px){#createFile{padding:6px 8px}.app-title{font-size:15px}.topbar{gap:4px}}
   </style>
 </head>
 <body>
+  <dialog id="fileDialog" aria-labelledby="fileHeading">
+    <form id="fileForm">
+      <h2 id="fileHeading">Create a file</h2>
+      <label>Format<select id="fileFormat">
+        <option value="pdf">PDF document</option>
+        <option value="pptx">PowerPoint presentation (.pptx)</option>
+        <option value="docx">Word document (.docx)</option>
+        <option value="txt">Plain text (.txt)</option>
+        <option value="md">Markdown (.md)</option>
+      </select></label>
+      <label>Title<input id="fileTitle" required maxlength="120"></label>
+      <label>Content<textarea id="fileBody" required maxlength="60000" rows="8" placeholder="Paste text here or use Export under a reply."></textarea></label>
+      <small id="formatTip"></small><p role="alert" id="fileError"></p>
+      <div><button type="button" id="fileCancel">Cancel</button><button id="fileSave">Save file</button></div>
+    </form>
+  </dialog>
+
   <div class="auth-view" id="authView">
     <div class="auth-card">
       <div class="auth-brand"><img src="/logo" alt=""><span>Shiyam AI</span></div>
@@ -1638,7 +1669,7 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 3v18"/></svg>
         </button>
 
-        <strong class="app-title">Shiyam AI</strong><div class="topbar-right">
+        <strong class="app-title">Shiyam AI</strong><div class="topbar-right"><button id="createFile" type="button">Create file</button>
           <button class="ghost-btn" id="shareBtn" hidden title="Copy this conversation">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7"/><path d="M16 6l-4-4-4 4"/><path d="M12 2v14"/></svg>
             <span>Share</span>
@@ -2304,6 +2335,61 @@
         return row;
       }
 
+      const dialog=$("fileDialog");
+      const types=$("fileFormat");
+      function tip(){
+        $("formatTip").textContent=types.value==="pptx"?"The title becomes a cover slide. Start each section with ## followed by its heading. Long sections split automatically.":types.value==="pdf"?"For Tamil or other non-Latin text, choose Word to preserve characters.":"You can edit this copy without changing the chat.";
+      }
+      types.onchange=tip;
+      function openFile(text,format){
+        types.value=format || "pdf";
+        $("fileTitle").value=(activeChat()?.title || "Document").slice(0,120);
+        $("fileBody").value=text;
+        $("fileError").textContent="";
+        tip();
+        dialog.showModal();
+      }
+      $("createFile").onclick=()=>openFile(input.value);
+      $("fileCancel").onclick=()=>dialog.close();
+      $("fileForm").onsubmit=async ev=>{
+        ev.preventDefault();
+        const title=$("fileTitle").value.trim(),content=$("fileBody").value,format=types.value;
+        const button=$("fileSave");
+        const name=(title.replace(/[\\/:*?"<>|\u0000-\u001f]/g," ").trim().slice(0,75)||"Document")+"."+format;
+        button.disabled=true;
+        $("fileError").textContent="";
+        try{
+          if(format==="pdf" && /[\u0900-\u1fff\u3000-\ud7ff]/.test(title+content))
+            throw Error("Choose Word for this script. The PDF font cannot render it correctly.");
+          const res=await fetch("/api/export",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({title,content,format})});
+          if(!res.ok)throw Error((await res.json().catch(()=>({}))).error || "Could not export this document.");
+          const blob=await res.blob();
+          if(blob.type.includes("text/html"))throw Error("Please sign in again or update the app.");
+          if(NATIVE){
+            const plugin=window.Capacitor.registerPlugin ? window.Capacitor.registerPlugin("DocumentSave") : nativePlugin("DocumentSave");
+            if(!plugin || !window.Capacitor.isPluginAvailable("DocumentSave")) throw Error("Update the Android app to enable file saving.");
+            const data=await new Promise((resolve,reject)=>{
+              const reader=new FileReader();
+              reader.onload=()=>resolve(reader.result.split(",")[1]);
+              reader.onerror=()=>reject(reader.error);
+              reader.readAsDataURL(blob);
+            });
+            await plugin.save({name,data,mime:blob.type.split(";")[0]});
+          }else{
+            const link=document.createElement("a");
+            link.href=URL.createObjectURL(blob);
+            link.download=name;
+            document.body.append(link);
+            link.click();
+            link.remove();
+            setTimeout(()=>URL.revokeObjectURL(link.href),60000);
+          }
+          dialog.close();
+          showToast(NATIVE?"File saved":"Download started");
+        }catch(err){$("fileError").textContent=err.message || "File could not be saved."}
+        finally{button.disabled=false;}
+      };
+
       function assistantRow(msg) {
         const row = document.createElement("div");
         row.className = "msg assistant";
@@ -2377,6 +2463,14 @@
           shareBtn.addEventListener("click", () => copyText(msg.text || "", shareBtn));
 
           actions.append(copyBtn, speakBtn, upBtn, downBtn, retryBtn, shareBtn);
+          if(msg.text){
+            const exportFile=document.createElement("button");
+            exportFile.className="mini-btn export-file";
+            exportFile.textContent=msg.exportFormat ? "Export " + msg.exportFormat.toUpperCase() : "Export";
+            exportFile.title="Save as PDF, PowerPoint, Word, Markdown or text";
+            exportFile.onclick=()=>openFile(msg.text,msg.exportFormat);
+            actions.appendChild(exportFile);
+          }
           col.appendChild(actions);
 
           const owner = activeChat();

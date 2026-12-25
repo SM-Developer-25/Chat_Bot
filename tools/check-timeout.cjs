@@ -8,7 +8,7 @@ function section(a,b){
 }
 const helpers = section('function withTimeout(', 'async function modelTurn(')
   +section('async function timedChat(', 'async function runModelTurn(');
-const route = section('app.post("/api/chat"', '\n});')+'\n});';
+const route = section('function requestedFile(', '// Export a completed answer') + section('app.post("/api/chat"', '\n});')+'\n});';
 const sessions=new Map();
 let handler, calls=0;
 const mocks = {
