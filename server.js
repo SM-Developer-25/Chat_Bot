@@ -907,7 +907,7 @@ function tempFor(opts) {
 }
 
 async function geminiTurn(history, opts = {}) {
-  const resp = await ai.models.generateContent({
+  const request = {
     model: opts.model || (String(TEXT_MODEL).startsWith("gemini") ? TEXT_MODEL : GEMINI_TEXT_MODEL),
     contents: historyToGemini(history, opts),
     config: {
@@ -918,7 +918,33 @@ async function geminiTurn(history, opts = {}) {
       temperature: tempFor(opts),
       maxOutputTokens: Number(process.env.MAX_TOKENS) || 8192,
     },
-  });
+  };
+
+  let resp;
+  if (!opts.onDelta || typeof ai.models.generateContentStream !== "function") {
+    resp = await ai.models.generateContent(request);
+  } else {
+    const chunks = await ai.models.generateContentStream(request);
+    const calls = [];
+    let text = "", usageMetadata, candidates;
+    try {
+      for await (const chunk of chunks) {
+        if (chunk.usageMetadata) usageMetadata = chunk.usageMetadata;
+        if (chunk.candidates?.[0]?.finishReason) candidates = chunk.candidates;
+        if (chunk.functionCalls?.length) calls.push(...chunk.functionCalls);
+        const delta = chunk.text;
+        if (delta && !calls.length) {
+          text += delta;
+          opts.onDelta(delta);
+        }
+      }
+    } catch (error) {
+      if (text) opts.onReset?.();
+      throw error;
+    }
+    if (calls.length && text) opts.onReset?.();
+    resp = { text, usageMetadata, candidates, functionCalls: calls };
+  }
 
   const usage = resp.usageMetadata
     ? {
@@ -3928,7 +3954,7 @@ app.post("/api/chat", upload.single("file"), async (req, res) => {
 
     if (wantStream) {
       res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
-      res.setHeader("Cache-Control", "no-cache");
+      res.setHeader("Cache-Control", "no-cache, no-transform");
       res.setHeader("Connection", "keep-alive");
       res.setHeader("X-Accel-Buffering", "no");
       res.flushHeaders();
@@ -3983,15 +4009,6 @@ app.post("/api/chat", upload.single("file"), async (req, res) => {
     session.messages.push(modelMessage);
     session.updatedAt = Date.now();
     saveSessions();
-
-    if (wantStream && emitted === 0 && result.reply) {
-      const words = String(result.reply).match(/\S+\s*/g) || [];
-      const delay = words.length ? Math.min(25, Math.max(6, 500 / words.length)) : 0;
-      for (const w of words) {
-        sseSend({ type: "delta", text: w });
-        if (delay) await new Promise((r) => setTimeout(r, delay));
-      }
-    }
 
     if (wantStream) {
       sseSend({

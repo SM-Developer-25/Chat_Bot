@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Open AI</title>
+  <title>Shiyam AI</title>
   <link rel="icon" href="/logo">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -1494,12 +1494,65 @@
     .auth-google { display: flex; justify-content: center; min-height: 44px; }
     .auth-google[hidden], .auth-divider[hidden] { display: none; }
     .auth-note { margin: 18px 0 0; text-align: center; color: var(--dim); font-size: 12px; }
+    /* Shiyam AI chat layout */
+    .main{min-height:0}
+    .messages{scroll-behavior:auto;overflow-anchor:none}
+    .topbar{background:var(--bg);border:0;gap:10px}
+    .app-title{font-size:18px;letter-spacing:-.55px;font-weight:600}
+    .brand,.welcome-logo,.bot-avatar,.welcome-dev,.disclaimer .dev{display:none}
+    .side-top{justify-content:space-between}
+    .side-action,.chat-item{border-radius:11px}
+    .main.empty .messages{flex:0 1 auto;min-height:0}
+    .empty .topbar{margin-bottom:auto;flex-shrink:0}
+    .empty .composer-wrap{animation:fadeUp .24s ease-out}
+    .main:not(.empty) .composer-wrap{animation:composeIn .2s ease-out}
+    @keyframes composeIn{from{transform:translateY(8px);opacity:.7}}
+    .empty .composer-wrap{margin-bottom:auto}
+    .welcome{padding:18px 14px 0;display:flex;flex-direction:column;align-items:center}
+    .welcome h1{background:none;color:var(--text);-webkit-text-fill-color:currentColor;font-size:clamp(25px,3vw,34px);letter-spacing:-1px;font-weight:550;margin:0 0 24px}
+    .chips{display:none}
+    .empty .composer-inner>.chips{display:flex;justify-content:center;flex-wrap:wrap;gap:9px;margin:20px auto}
+    .chip{padding:9px 14px;gap:7px;min-height:38px;border-radius:30px;background:transparent;color:var(--muted);font-size:13px;animation:fadeUp .3s ease-out backwards}
+    .chip:nth-child(2){animation-delay:40ms}
+    .chip:nth-child(3){animation-delay:80ms}
+    .chip:nth-child(4){animation-delay:120ms}
+    .chip .chip-ic{background:none;box-shadow:none;width:18px;height:18px;color:#e5a032}
+    .chip:nth-child(2) .chip-ic{color:#28b486}
+    .chip:nth-child(3) .chip-ic{color:#9283ed}
+    .chip:nth-child(4) .chip-ic{color:#549aec}
+    .composer-wrap{background:var(--bg)}
+    .composer-inner{max-width:740px}
+    .composer{padding:10px;border-radius:29px;align-items:center;border-color:transparent;box-shadow:none}
+    html[data-theme=light] .composer{background:white;border-color:var(--border)}
+    html .main .composer:focus-within{border-color:var(--border-strong);box-shadow:0 3px 16px #0001}
+    #input{min-width:0;font-size:16px}
+    .send-btn,.send-btn:hover:not(:disabled),.auth-primary{background:var(--send-bg);color:var(--send-fg);box-shadow:none}
+    .user-bubble{border:0;padding:10px 18px}
+    .msg{animation:none}
+    .thread>.msg.user:nth-last-child(2):has(+ #workRow),#workRow,.md[data-live],.menu,.modal{animation:fadeUp .18s ease-out}
+    #workRow{align-items:center;gap:10px;color:var(--muted);font-size:15px}
+    #workRow:before{content:"";width:13px;height:13px;border-radius:50%;background:var(--text);animation:breathe 1s ease-in-out infinite alternate}
+    @keyframes breathe{to{transform:scale(.64);opacity:.45}}
+    .md[data-live]:after{background:var(--text);border-radius:50%;width:10px;height:10px}
+    .bot-actions{opacity:1}
+    .icon-btn:active,.chip:active,.side-action:active{transform:scale(.96)}
+    .empty .disclaimer{display:none}
+    @media(max-width:600px){
+      .empty .composer-inner>.chips{display:grid;grid-template-columns:repeat(2,max-content);gap:7px}
+      .chip{padding:8px;font-size:12px}
+      .composer{gap:1px;padding:7px}
+      .thread{padding:10px 16px}
+      .welcome h1{margin-bottom:18px}
+    }
+    @media(max-height:480px){.empty .composer-inner>.chips{display:none}.welcome{padding-top:0}}
+    @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+
   </style>
 </head>
 <body>
   <div class="auth-view" id="authView">
     <div class="auth-card">
-      <div class="auth-brand"><img src="/logo" alt=""><span>Open AI</span></div>
+      <div class="auth-brand"><img src="/logo" alt=""><span>Shiyam AI</span></div>
       <h1 id="authTitle">Welcome back</h1>
       <p class="auth-sub" id="authSub">Log in to continue to your chats</p>
       <div class="auth-tabs">
@@ -1515,7 +1568,7 @@
       </form>
       <div class="auth-divider"><span>or</span></div>
       <div class="auth-google" id="googleBtn"></div>
-      <p class="auth-note">Open AI can make mistakes.</p>
+      <p class="auth-note">Shiyam AI can make mistakes.</p>
     </div>
   </div>
 
@@ -1529,7 +1582,7 @@
         </button>
         <div class="brand">
           <img src="/logo" alt="">
-          <span>Open AI</span>
+          <span>Shiyam AI</span>
         </div>
         <button class="icon-btn" id="newChatIconBtn" title="New chat" aria-label="New chat">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
@@ -1571,7 +1624,7 @@
           <span class="acct-avatar" id="acctAvatar">S</span>
           <span class="acct-meta">
             <b id="acctName">Mr. Shiyam S</b>
-            <small id="acctSub">Open AI Workspace</small>
+            <small id="acctSub">Shiyam AI Workspace</small>
           </span>
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="5" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="19" r="1.5" fill="currentColor"/></svg>
         </button>
@@ -1585,7 +1638,7 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 3v18"/></svg>
         </button>
 
-        <div class="topbar-right">
+        <strong class="app-title">Shiyam AI</strong><div class="topbar-right">
           <button class="ghost-btn" id="shareBtn" hidden title="Copy this conversation">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7"/><path d="M16 6l-4-4-4 4"/><path d="M12 2v14"/></svg>
             <span>Share</span>
@@ -1648,7 +1701,7 @@
             </button>
           </div>
 
-          <div class="disclaimer">Open AI can make mistakes. Check important info. <span class="dev">· Developed by <b>Mr. Shiyam</b></span></div>
+          <div class="disclaimer">Shiyam AI can make mistakes. Check important info. <span class="dev">· Developed by <b>Mr. Shiyam</b></span></div>
         </div>
       </footer>
 
@@ -1800,7 +1853,7 @@
         deep: false,
         editingIndex: -1,
         health: null,
-        stepTimers: [],
+
         recognition: null,
         voice: null,
         listening: false,
@@ -1828,7 +1881,7 @@
 
       const activeChat = () => state.chats.find((c) => c.id === state.activeId) || null;
 
-      const botSvg = '<img src="' + assetUrl("/logo") + '" alt="Open AI">';
+      const botSvg = '<img src="' + assetUrl("/logo") + '" alt="Shiyam AI">';
 
       const icons = {
         copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
@@ -2132,22 +2185,22 @@
           '<div class="welcome-dev"><span class="star">✦</span>Developed by <b>Mr. Shiyam</b></div>';
         const chips = [
           [
-            "Explain how transformers work in simple terms",
+            "Explain a concept",
             "Explain how transformers work in simple terms",
             '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.4 1 2.3h6c0-.9.4-1.8 1-2.3A7 7 0 0 0 12 2Z"/><path d="M9 21h6"/><path d="M10 17v4M14 17v4"/></svg>',
           ],
           [
-            "Generate an image of a cyberpunk city at night",
+            "Create image",
             "Generate an image of a cyberpunk city at night, neon lights, rain-soaked streets, cinematic",
             '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></svg>',
           ],
           [
-            "Make a PDF of a 7-day study plan for learning Python",
+            "Plan my studies",
             "Make a PDF of a 7-day study plan for learning Python",
             '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="M9 15h6M9 11h3"/></svg>',
           ],
           [
-            "Draft a polite email declining a meeting invitation",
+            "Write an email",
             "Draft a polite email declining a meeting invitation",
             '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m3 7 9 6 9-6"/></svg>',
           ],
@@ -2166,6 +2219,9 @@
           chipWrap.appendChild(b);
         }
         messagesEl.appendChild(wrap);
+        const composer = document.querySelector(".composer");
+        composer.parentElement.querySelector(".chips")?.remove();
+        composer.after(chipWrap);
       }
 
       function followUpsFor(text) {
@@ -2357,54 +2413,18 @@
         const row = document.createElement("div");
         row.className = "msg assistant";
         row.id = "workRow";
-        const steps = state.deep
-          ? ["Searching the web deeply…", "Cross-checking sources…", "Writing a detailed answer with bullet points…"]
-          : ["Understanding your request…", "Analyzing your question…", "Writing a clear, accurate answer…"];
-        row.innerHTML =
-          '<div class="bot-avatar">' + botSvg + "</div>" +
-          '<div class="bot-col"><div class="work-card">' +
-          '<div class="work-head"><span class="work-logo">' + botSvg + "</span>Open AI" +
-          '<span class="work-badge">' + (state.deep ? "Deep search" : "Working") + "</span></div>" +
-          '<ul class="work-steps">' +
-          '<li data-step="0"><span class="step-ico"><span class="ring"></span></span>' + steps[0] + "</li>" +
-          '<li data-step="1"><span class="step-ico"><span class="ring"></span></span>' + steps[1] + "</li>" +
-          '<li data-step="2"><span class="step-ico"><span class="ring"></span></span>' + steps[2] + "</li>" +
-          "</ul></div></div>";
+        row.setAttribute("role", "status");
+        row.textContent = state.deep ? "Deep search requested" : "Thinking";
         return row;
       }
 
-      function startSteps() {
-        clearSteps();
-        const d1 = state.deep ? 2200 : 900;
-        const d2 = state.deep ? 5200 : 1900;
-        const apply = () => {
-          const items = document.querySelectorAll("#workRow .work-steps li");
-          if (!items.length) return;
-          items[0].classList.add("show", "done");
-          items[0].querySelector(".step-ico").innerHTML = '<span class="tick">' + icons.tick + "</span>";
-          state.stepTimers.push(
-            setTimeout(() => {
-              items[1] && items[1].classList.add("show", "done");
-              if (items[1]) items[1].querySelector(".step-ico").innerHTML = '<span class="tick">' + icons.tick + "</span>";
-            }, d1)
-          );
-          state.stepTimers.push(
-            setTimeout(() => {
-              items[2] && items[2].classList.add("show", "active");
-            }, d2)
-          );
-        };
-        state.stepTimers.push(setTimeout(apply, 150));
-      }
-
-      function clearSteps() {
-        state.stepTimers.forEach((t) => clearTimeout(t));
-        state.stepTimers = [];
-      }
-
       function renderMessages() {
+        const previous = messagesEl.scrollTop;
+        const reading = messagesEl.querySelector("[data-live]") &&
+          messagesEl.scrollHeight - previous - messagesEl.clientHeight > 140;
         const chat = activeChat();
         messagesEl.innerHTML = "";
+        document.querySelector(".main").classList.toggle("empty", !chat || !chat.messages.length);
 
         if (!chat || !chat.messages.length) {
           renderWelcome();
@@ -2423,8 +2443,9 @@
         }
 
         messagesEl.appendChild(thread);
-        if (state.sending && !state.streaming) startSteps();
-        scrollBottom();
+
+        if (reading) messagesEl.scrollTop = previous;
+        else scrollBottom();
       }
 
       function renderAll() {
@@ -2467,7 +2488,7 @@
 
       function updatePlaceholder() {
         input.placeholder = state.sending
-          ? "Open AI is responding…"
+          ? "Shiyam AI is responding…"
           : state.deep
             ? "Deep search on — ask anything…"
             : "Ask anything";
@@ -2506,15 +2527,23 @@
         live.raf = 0;
         const el = liveEl();
         if (!el) return;
-        el.innerHTML = mdHtml(live.text);
-        if (live.msg) live.msg.text = live.text;
+
         const near = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 140;
+        el.innerHTML = mdHtml(live.text);
+        live.lastPaint = performance.now();
         if (near) scrollBottom();
       }
 
       function schedulePaint() {
         if (live.raf) return;
-        live.raf = requestAnimationFrame(paintLive);
+        const tick = (now) => {
+          // Coalesce expensive Markdown renders for long responses.
+          const interval = live.text.length > 6000 ? 80 : 30;
+          if (live.lastPaint && now - live.lastPaint < interval) {
+            live.raf = requestAnimationFrame(tick);
+          } else paintLive();
+        };
+        live.raf = requestAnimationFrame(tick);
       }
 
       function beginLive(chat, replaceLast) {
@@ -2537,7 +2566,12 @@
         live.msg = msg;
         live.text = "";
         live.el = null;
-        renderMessages();
+        const waiting = document.getElementById("workRow");
+        if (waiting && !replaceLast && chat === activeChat()) {
+          waiting.replaceWith(assistantRow(msg));
+        } else {
+          renderMessages();
+        }
         live.el = document.querySelector(".md[data-live]");
       }
 
@@ -2546,6 +2580,8 @@
           const i = chat.messages.findIndex((m) => m && m.live);
           if (i >= 0) chat.messages.splice(i, 1);
         }
+        cancelAnimationFrame(live.raf);
+        live.raf = live.lastPaint = 0;
         live.msg = null;
         live.el = null;
         live.text = "";
@@ -2558,6 +2594,8 @@
         chat.messages.push(data.message);
         chat.title = data.title || chat.title;
         chat.updatedAt = Date.now();
+        cancelAnimationFrame(live.raf);
+        live.raf = live.lastPaint = 0;
         live.msg = null;
         live.el = null;
         live.text = "";
@@ -2631,10 +2669,12 @@
                     beginLive(live.chat || activeChat(), rep);
                   }
                   live.text += String(obj.text || "");
+                  if (live.msg) live.msg.text = live.text;
                   schedulePaint();
                 } else if (obj.type === "reset") {
                   live.text = "";
                   if (live.msg) live.msg.text = "";
+                  if (live.msg) live.msg.text = live.text;
                   schedulePaint();
                 } else if (obj.type === "done") {
                   done = obj;
@@ -2804,7 +2844,6 @@
           state.chats = [chat, ...state.chats.filter((c) => c.id !== chat.id)];
           clearFile();
           playDoneSound();
-          renderAll();
           maybeAutoRead(chat);
         } catch (err) {
           if (err && err.name === "StreamTimeout" && err.kind === "idle") {
@@ -2838,6 +2877,8 @@
               };
               if (i >= 0) chat.messages.splice(i, 1, partialMsg);
               else chat.messages.push(partialMsg);
+              cancelAnimationFrame(live.raf);
+              live.raf = live.lastPaint = 0;
               live.msg = null;
               live.el = null;
               live.text = "";
@@ -2896,7 +2937,6 @@
           while (chat.messages.length && chat.messages[chat.messages.length - 1].role === "model") chat.messages.pop();
           finishLive(chat, data);
           playDoneSound();
-          renderAll();
           maybeAutoRead(chat);
         } catch (err) {
           if (err && err.name === "AbortError") {
@@ -2954,7 +2994,6 @@
           const data = await streamChat(fd);
           finishLive(chat, data);
           playDoneSound();
-          renderAll();
         } catch (err) {
           if (err && err.name === "AbortError") {
             dropLive(chat);
@@ -2997,7 +3036,7 @@
           if (m.role === "user") {
             lines.push("**You:** " + (m.text || "(attachment)"), "");
           } else {
-            lines.push("**Open AI:**", "", String(m.text || ""), "");
+            lines.push("**Shiyam AI:**", "", String(m.text || ""), "");
             for (const img of m.images || []) lines.push("![generated image](" + img.url + ")", "");
             for (const pdf of m.pdfs || []) lines.push("[" + pdf.title + "](" + pdf.url + ")", "");
           }
@@ -3715,8 +3754,11 @@
         hideAuth();
         updateAccountUi();
 
+        const healthRequest = fetch("/api/health").then(r => r.json()).catch(() => null);
+        const sessionsRequest = fetch("/api/sessions").then(r => r.json()).catch(() => ({}));
         try {
-          const health = await fetch("/api/health").then((r) => r.json());
+          const health = await healthRequest;
+          if (!health) throw new Error("Health check failed");
           state.health = health;
           if (health.apiKeySet) {
             $("setLed").classList.remove("off");
@@ -3731,7 +3773,7 @@
         }
 
         try {
-          const data = await fetch("/api/sessions").then((r) => r.json());
+          const data = await sessionsRequest;
           state.chats = (data.sessions || []).map((s) => ({
             id: s.id,
             title: s.title,
