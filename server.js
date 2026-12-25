@@ -2389,7 +2389,7 @@ const REALTIME_QUESTION_START =
 const CASUAL_OPENER =
   /^(how are you|how's it going|how is it going|how was|what'?s up|whats up|hi|hello|hey|yo|thanks|thank you|ok|okay|good|nice|cool|great|fine|lol|haha|i am|i'm|im)\b/;
 
-const {isTamilNaduCM, directoryAnswer, badOutput, protectStream} = require("./live-search");
+const {isTamilNaduCM, lookupCM, relevantOfficeResult, badOutput, protectStream} = require("./live-search");
 
 function isRealtimeQuery(text) {
   const t = String(text || "").toLowerCase().trim();
@@ -2453,6 +2453,7 @@ function buildCanonicalQueries(userText) {
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 200);
+  if (isTamilNaduCM(raw)) return ['"Tamil Nadu" "Chief Minister" site:tnla.neva.gov.in', '"Tamil Nadu" "Chief Minister" site:tn.gov.in', '"Tamil Nadu" "Chief Minister" current'];
   const lower = raw.toLowerCase();
   const year = new Date().getFullYear();
   const queries = [];
@@ -2521,13 +2522,10 @@ function filterRelevant(results, keywords) {
   return results.slice(0, 6);
 }
 
-// STRICT filter for officeholder questions: keep only results where at least
-// one keyword hits. Unlike filterRelevant it never falls back to junk top-6 -
-// for "who is the CM of X" a wrong-person/wrong-place page is worse than none.
-function relevantOnly(results, keywords) {
+// Match the office and subject before admitting an officeholder search result.
+function relevantOnly(results, keywords, question) {
   if (!Array.isArray(results) || !results.length) return [];
-  if (!keywords.length) return results.slice(0, 8);
-  return results.filter((r) => resultHasKeywordHit(r, keywords)).slice(0, 8);
+  return results.filter(r => relevantOfficeResult(r, question) ?? resultHasKeywordHit(r, keywords)).slice(0, 8);
 }
 
 function resultHasKeywordHit(r, keywords) {
@@ -2540,7 +2538,7 @@ function resultHasKeywordHit(r, keywords) {
 // relevant search already happened (injected block, search_web results, or
 // fetched page content). Used to decide whether an officeholder answer is
 // grounded or must fall back to the honest "could not verify" message.
-function historyHasRelevantEvidence(history, keywords) {
+function historyHasRelevantEvidence(history, keywords, question) {
   if (!Array.isArray(history) || !keywords || !keywords.length) return false;
   const hit = (text) => {
     const hay = String(text || "").toLowerCase();
@@ -2551,8 +2549,8 @@ function historyHasRelevantEvidence(history, keywords) {
     if (!h) continue;
     if (h.role === "toolResult") {
       if (h.result?.status !== "success") continue;
-      const text = JSON.stringify(h.result.results || h.result.text || "");
-      if (hit(text.slice(0, 4000))) return true;
+      const rows = h.result.results || [{snippet:h.result.text}];
+      if (rows.some(r => relevantOfficeResult(r, question) ?? hit(JSON.stringify(r)))) return true;
       continue;
     }
     const parts = Array.isArray(h.parts) ? h.parts : [];
@@ -2630,7 +2628,7 @@ async function ensureLiveData(session) {
       try {
         const rawResults = await preSearchLive(q);
         // Officeholder: STRICT filtering - a wrong-person page is worse than none.
-        const found = office ? relevantOnly(rawResults, keywords) : filterRelevant(rawResults, keywords);
+        const found = office ? relevantOnly(rawResults, keywords, userText) : filterRelevant(rawResults, keywords);
         if (found.length) {
           results = found;
           usedQuery = q;
@@ -2706,7 +2704,7 @@ async function lastChanceOfficeholderSearch(session, userText, deadline) {
   for (const q of queries.slice(0, 3)) {
     if (Date.now() > end) break;
     try {
-      const found = relevantOnly(await preSearchLive(q), keywords);
+      const found = relevantOnly(await preSearchLive(q), keywords, userText);
       if (found.length) {
         results = found;
         usedQuery = q;
@@ -2868,7 +2866,12 @@ async function executeTool(call, artifacts, ctx = {}) {
   }
 
   if (name === "search_web") {
-    return await searchWeb(sanitizeSearchQuery(args.query, ctx.userText || ""));
+    const question = ctx.userText || "";
+    const result = await searchWeb(sanitizeSearchQuery(args.query, question));
+    if (!isOfficeholderQuery(question)) return result;
+    const results = relevantOnly(result.results, significantWords(question), question);
+    if (!results.length) return {status:"error", error:"No results matched the requested office and location."};
+    return {...result, results, count:results.length};
   }
 
   if (name === "search_images") {
@@ -3147,7 +3150,7 @@ async function runModelTurn(session, opts = {}) {
   // matter which provider answers or whether the model calls search_web.
   const lastQuestion = session.history.findLast(h => h.role === "user")?.parts?.find(p => p.type === "text")?.text || "";
   if (isTamilNaduCM(lastQuestion)) {
-    const reply = await directoryAnswer(fetch, stripHtml);
+    const reply = await lookupCM(fetch, stripHtml);
     if (reply) return {reply, ...artifacts, usage: null};
   }
   const injectedLiveData = await ensureLiveData(session);
@@ -3274,10 +3277,10 @@ async function runModelTurn(session, opts = {}) {
       // Keywords from the USER'S question only (userText also contains the
       // injected search block, whose words would weaken the evidence check).
       officeKeywords = significantWords(cleanUserText + " " + buildCanonicalQueries(cleanUserText).join(" "));
-      liveEvidence = injectedLiveData || historyHasRelevantEvidence(session.history, officeKeywords);
+      liveEvidence = injectedLiveData || historyHasRelevantEvidence(session.history, officeKeywords, cleanUserText);
       if (!liveEvidence) {
         const found = await lastChanceOfficeholderSearch(session, cleanUserText, deadline);
-        if (found) liveEvidence = historyHasRelevantEvidence(session.history, officeKeywords);
+        if (found) liveEvidence = historyHasRelevantEvidence(session.history, officeKeywords, cleanUserText);
         if (liveEvidence && text) {
           // The draft answer was produced without evidence - re-ask once so
           // the final answer is grounded in the fresh results.
