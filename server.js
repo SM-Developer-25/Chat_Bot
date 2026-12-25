@@ -2389,6 +2389,8 @@ const REALTIME_QUESTION_START =
 const CASUAL_OPENER =
   /^(how are you|how's it going|how is it going|how was|what'?s up|whats up|hi|hello|hey|yo|thanks|thank you|ok|okay|good|nice|cool|great|fine|lol|haha|i am|i'm|im)\b/;
 
+const {isTamilNaduCM, directoryAnswer, badOutput, protectStream} = require("./live-search");
+
 function isRealtimeQuery(text) {
   const t = String(text || "").toLowerCase().trim();
   if (!t || t.length > 800) return false;
@@ -2400,15 +2402,11 @@ function isRealtimeQuery(text) {
   if (t.length < 70 && /^(what|whats|what's|tell me|give me|show me)?\s*(is|was)?\s*(the\s*)?(current\s*)?(time|clock|hour)\b/.test(t) && !/\b(news|latest|weather|election|score|price|zone|ist|utc|gmt|london|new york|usa|dubai)\b/.test(t)) {
     return false;
   }
-  // Casual conversation openers never need live data, even with time words.
-  if (CASUAL_OPENER.test(t)) return false;
+  if (REALTIME_OFFICE_PATTERN.test(t) || /\b(?:latest|live score|breaking news|current weather)\b/.test(t)) return true;
+  if (CASUAL_OPENER.test(t) && t.split(/\s+/).length < 3) return false;
   // Topic nouns that basically always mean "current data wanted".
   for (const p of REALTIME_TOPIC_PATTERNS) {
     if (p.test(t)) return true;
-  }
-  // Officeholder questions: "who is the chief minister of X", "current PM of Y"
-  if (REALTIME_OFFICE_PATTERN.test(t) && /\b(who|what|which|current|now|today|holds?|holder|of|in|20\d\d)\b/.test(t)) {
-    return true;
   }
   // A question combined with a freshness word: "who won the match yesterday"
   if (REALTIME_QUESTION_START.test(t) && REALTIME_TIME_WORDS.test(t)) {
@@ -2548,10 +2546,12 @@ function historyHasRelevantEvidence(history, keywords) {
     const hay = String(text || "").toLowerCase();
     return keywords.some((k) => hay.includes(k));
   };
-  for (const h of history) {
+  const start = history.findLastIndex(h => h?.role === "user");
+  for (const h of history.slice(Math.max(0, start))) {
     if (!h) continue;
     if (h.role === "toolResult") {
-      const text = JSON.stringify(h.result || {});
+      if (h.result?.status !== "success") continue;
+      const text = JSON.stringify(h.result.results || h.result.text || "");
       if (hit(text.slice(0, 4000))) return true;
       continue;
     }
@@ -3038,6 +3038,10 @@ async function modelTurn(history, opts = {}, _retried = false) {
                   : p === "nvidia"
                     ? await withTimeout(nvidiaTurn(history, opts), cap(hasImage ? 45000 : 25000), "nvidia")
                     : await withTimeout(geminiTurn(history, opts), cap(opts.deep || hasImage ? 45000 : 40000), "gemini");
+      if (badOutput.test(turn?.text || "")) {
+        if (turn.toolCalls?.length) turn.text = "";
+        else throw new Error("Invalid model output");
+      }
       if (!turn || (!String(turn.text || "").trim() && !(turn.toolCalls && turn.toolCalls.length))) {
         throw new Error("empty response");
       }
@@ -3141,6 +3145,11 @@ async function runModelTurn(session, opts = {}) {
   // searches the live web itself and injects results into the conversation
   // BEFORE any model/provider runs - so the answer has real-time data no
   // matter which provider answers or whether the model calls search_web.
+  const lastQuestion = session.history.findLast(h => h.role === "user")?.parts?.find(p => p.type === "text")?.text || "";
+  if (isTamilNaduCM(lastQuestion)) {
+    const reply = await directoryAnswer(fetch, stripHtml);
+    if (reply) return {reply, ...artifacts, usage: null};
+  }
   const injectedLiveData = await ensureLiveData(session);
 
   const userText = (session.history || [])
@@ -3154,6 +3163,8 @@ async function runModelTurn(session, opts = {}) {
   const officeholderQuestion = isOfficeholderQuery(cleanUserText);
   // Factual turns (live-search injected) get lower temperature for accuracy.
   opts.factual = Boolean(officeholderQuestion || isRealtimeQuery(cleanUserText));
+  // Do not stream unverified drafts or the internal verification pass.
+  opts = opts.factual ? {...opts, onDelta: undefined, onReset: undefined} : protectStream(opts);
   // True unless an officeholder answer is proven to have NO live evidence
   // (set inside the tool loop below; read by the verification gate).
   let liveEvidence = true;
@@ -3299,6 +3310,10 @@ async function runModelTurn(session, opts = {}) {
       }
     }
   } catch (err) {
+    if (opts.factual && !artifacts.images.length && !artifacts.pdfs.length) {
+      trimHistoryForStorage(session.history);
+      return {reply: "I couldn't verify a live answer. Please try again shortly.", ...artifacts, usage: null};
+    }
     err.artifacts = artifacts;
     throw err;
   }
@@ -3315,6 +3330,17 @@ async function runModelTurn(session, opts = {}) {
       const err = new Error("The AI returned an empty response. Please try again.");
       err.artifacts = artifacts;
       throw err;
+    }
+  }
+
+  // Do not present an unsupported live update as current.
+  if (!officeholderQuestion && opts.factual && !injectedLiveData &&
+      /\b(latest|current(?:ly)?|live|today|right now|weather|news|scores?|prices?)\b/i.test(cleanUserText)) {
+    const recent = session.history.slice(session.history.findLastIndex(h => h.role === "user") + 1);
+    const found = recent.some(h => h.role === "toolResult" && h.result?.status === "success" &&
+      (h.result.results?.some(r => r.url && (r.title || r.snippet)) || (h.result.url && h.result.text)));
+    if (!found && !artifacts.images.length && !artifacts.pdfs.length && !artifacts.imageResults.length) {
+      text = "I couldn't verify a live update from the available sources. Please try again shortly.";
     }
   }
 
